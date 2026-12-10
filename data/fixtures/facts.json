@@ -1,0 +1,386 @@
+[
+  {
+    "fact_id": "fact-rbi-repo-rate-2026-12",
+    "symbol": null,
+    "period": "2026-12-04",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "policy_repo_rate",
+    "value": 6.0,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Monetary Policy Decisions",
+      "row": "Paragraph 2"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-repo-hike-bps-2026-12",
+    "symbol": null,
+    "period": "2026-12-04",
+    "currency": "BPS",
+    "units": "bps",
+    "basis": "na",
+    "metric": "policy_repo_rate_change_bps",
+    "value": 50.0,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Monetary Policy Decisions",
+      "row": "Paragraph 2"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-sdf-rate-2026-12",
+    "symbol": null,
+    "period": "2026-12-04",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "sdf_rate",
+    "value": 5.75,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Monetary Policy Decisions",
+      "row": "Paragraph 2"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-msf-rate-2026-12",
+    "symbol": null,
+    "period": "2026-12-04",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "msf_and_bank_rate",
+    "value": 6.25,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Monetary Policy Decisions",
+      "row": "Paragraph 2"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-gdp-fy27-proj",
+    "symbol": null,
+    "period": "FY2026-27",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "real_gdp_growth_projection",
+    "value": 7.5,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Domestic Outlook",
+      "row": "Paragraph 5"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-cpi-oct-2026",
+    "symbol": null,
+    "period": "Oct 2026",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "headline_cpi_inflation",
+    "value": 6.1,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Domestic Outlook",
+      "row": "Paragraph 6"
+    }
+  },
+  {
+    "fact_id": "fact-rbi-cpi-fy27-proj",
+    "symbol": null,
+    "period": "FY2026-27",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "na",
+    "metric": "cpi_inflation_projection",
+    "value": 5.3,
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "locator": {
+      "page": 1,
+      "section": "Domestic Outlook",
+      "row": "Paragraph 7"
+    }
+  },
+  {
+    "fact_id": "fact-tcs-q2fy27-rev",
+    "symbol": "TCS",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "revenue_from_operations",
+    "value": 73188.0,
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "row": "Revenue from operations"
+    }
+  },
+  {
+    "fact_id": "fact-tcs-q2fy27-pat",
+    "symbol": "TCS",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "profit_for_period",
+    "value": 13934.0,
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "row": "PROFIT FOR THE PERIOD"
+    }
+  },
+  {
+    "fact_id": "fact-tcs-q2fy27-pat-owners",
+    "symbol": "TCS",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "profit_attributable_to_shareholders",
+    "value": 13884.0,
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "row": "Profit for the period attributable to Shareholders of the Company"
+    }
+  },
+  {
+    "fact_id": "fact-tcs-q2fy27-eps",
+    "symbol": "TCS",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "per_share",
+    "basis": "consolidated",
+    "metric": "basic_and_diluted_eps",
+    "value": 38.37,
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "row": "Earnings per equity share - Basic and diluted"
+    }
+  },
+  {
+    "fact_id": "fact-tcs-q2fy27-div",
+    "symbol": "TCS",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "per_share",
+    "basis": "consolidated",
+    "metric": "interim_dividend_per_share",
+    "value": 12.0,
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "row": "Interim dividend on equity shares"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-rev",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "revenue_from_operations",
+    "value": 49244.0,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 6,
+      "section": "Consolidated Statement of Comprehensive Income",
+      "row": "Revenues"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-op-profit",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "operating_profit",
+    "value": 10330.0,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 6,
+      "section": "Consolidated Statement of Comprehensive Income",
+      "row": "Operating profit"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-op-margin",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "PCT",
+    "units": "percent",
+    "basis": "consolidated",
+    "metric": "operating_margin_pct",
+    "value": 21.0,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 25,
+      "section": "Press Release",
+      "row": "Operating margin"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-pat",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "net_profit_attributable",
+    "value": 7823.0,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 6,
+      "section": "Consolidated Statement of Comprehensive Income",
+      "row": "Net profit (after non-controlling interests)"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-eps",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "per_share",
+    "basis": "consolidated",
+    "metric": "basic_eps",
+    "value": 19.32,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 6,
+      "section": "Consolidated Statement of Comprehensive Income",
+      "row": "Basic EPS"
+    }
+  },
+  {
+    "fact_id": "fact-infy-q2fy27-div",
+    "symbol": "INFY",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "per_share",
+    "basis": "consolidated",
+    "metric": "interim_dividend_per_share",
+    "value": 26.0,
+    "evidence_id": "ev-infy-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Board Meeting Outcome",
+      "row": "Interim dividend"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-interest-earned",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "interest_earned",
+    "value": 95131.63,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "1. Interest earned"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-total-income",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "total_income",
+    "value": 129358.69,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "3. Total income"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-op-profit-pre-prov",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "operating_profit_before_provisions",
+    "value": 32871.54,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "7. Operating profit before provisions and contingencies"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-provisions",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "provisions_and_contingencies",
+    "value": 4209.0,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "8. Provisions (other than tax) and contingencies"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-pat",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "crore",
+    "basis": "consolidated",
+    "metric": "net_profit_for_period",
+    "value": 20700.03,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "16. Net profit for the period (after minority interest)"
+    }
+  },
+  {
+    "fact_id": "fact-hdfcbank-q2fy27-eps",
+    "symbol": "HDFCBANK",
+    "period": "Q2 FY27",
+    "currency": "INR",
+    "units": "per_share",
+    "basis": "consolidated",
+    "metric": "basic_eps",
+    "value": 13.43,
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "row": "19(a). Basic EPS"
+    }
+  }
+]
