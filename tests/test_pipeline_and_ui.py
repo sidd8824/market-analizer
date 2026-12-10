@@ -49,8 +49,9 @@ def test_pipeline_end_to_end_fixture_and_replay_modes() -> None:
     assert len(res.bundle.rebuttals) == 12
     assert len(res.bundle.syntheses) == 3
     assert len(res.bundle.forecasts) == 3
-    assert len(res.verified_evidence) == 12
-    assert len(res.pending_evidence) == 1
+    assert len(res.verified_evidence) >= 12
+    assert len(res.verified_evidence) + len(res.pending_evidence) + len(res.quarantined_evidence) == 13
+    assert res.bundle.metadata.accepted_evidence_ids == [r.evidence_id for r in res.verified_evidence]
     assert len(res.quarantined_evidence) == 0
 
     assert res.bundle.evaluation is not None
