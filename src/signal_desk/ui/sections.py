@@ -565,14 +565,17 @@ def _render_evidence_and_debate_tab(result: DeskPipelineResult) -> None:
         key="debate_symbol_select",
     )
 
-    briefs = [b for b in result.bundle.briefs if b.symbol == debate_sym]
-    rebuttals = [
-        r
-        for r in result.bundle.rebuttals
-        if any(eid in {c.evidence_id for b in briefs for c in b.claims} for eid in r.evidence_ids)
-        or (debate_sym in " ".join(r.points))
-    ]
-    synthesis = next((s for s in reversed(result.bundle.syntheses) if s.symbol == debate_sym), None)
+    debate_res = result.debates_by_symbol.get(debate_sym)
+    briefs = (
+        list(debate_res.briefs)
+        if debate_res is not None
+        else [b for b in result.bundle.briefs if b.symbol == debate_sym]
+    )
+    rebuttals = list(debate_res.rebuttals) if debate_res is not None else []
+    synthesis = next(
+        (s for s in reversed(result.bundle.syntheses) if s.symbol == debate_sym),
+        debate_res.synthesis if debate_res is not None else None,
+    )
 
     st.markdown(f"#### Adversarial Debate — {debate_sym}")
     for brief in briefs:
