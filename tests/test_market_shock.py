@@ -196,6 +196,7 @@ def test_market_shock_accepts_verified_rbi_macro_on_frozen_snapshot_and_collapse
         ),
         source_url="https://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116",
         publisher="Reserve Bank of India",
+        symbol="HDFCBANK",
         is_preset=True,
         preset_id="preset_verified_rbi",
     )
@@ -205,6 +206,7 @@ def test_market_shock_accepts_verified_rbi_macro_on_frozen_snapshot_and_collapse
     )
     assert comp.classification == ShockClassification.VERIFIED_ACCEPTED
     assert comp.unchanged_enforced is False
+    assert "Verified macro shock" in comp.reason
     assert comp.frozen_snapshot_id == prior.snapshot_id
     assert comp.analysis_id == prior.analysis_id
     assert comp.before_forecast_id != comp.after_forecast_id
