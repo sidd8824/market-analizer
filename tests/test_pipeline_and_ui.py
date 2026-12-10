@@ -212,10 +212,20 @@ def test_streamlit_app_all_four_sections_and_interactions() -> None:
     # 2. Evidence & Debate tab: inspect RBI evidence record & toggle facts filter
     at.selectbox(key="evidence_inspector_select").set_value("ev-rbi-mpc-2026-12-04")
     at.checkbox(key="facts_show_all").set_value(True)
+    at.selectbox(key="debate_symbol_select").set_value("TCS")
     at.run()
     assert not at.exception
     ev_text = " ".join(t.value for t in at.tabs[1].text)
     assert "6.00 per cent" in ev_text
+    rebuttal_expanders = [
+        exp for exp in at.tabs[1].expander if "Bounded Rebuttal Round" in exp.label
+    ]
+    assert len(rebuttal_expanders) == 1
+    assert "4 cross-examination notes" in rebuttal_expanders[0].label
+    rebuttal_text = " ".join(m.value for m in rebuttal_expanders[0].markdown)
+    assert "TCS" in rebuttal_text
+    assert "INFY" not in rebuttal_text
+    assert "HDFCBANK" not in rebuttal_text
 
     # 3. Paper Portfolio tab: run custom stress test without altering observed NAV
     at.slider(key="custom_it_shock_pct").set_value(-20)
