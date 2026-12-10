@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from signal_desk.models import (
     AssetSpec,
     ForecastRecord,
     JudgeSynthesis,
+    PortfolioConfig,
     PortfolioState,
     StressTestResult,
 )
@@ -25,8 +26,8 @@ def _fmt_pct(ratio: float) -> str:
     return f"{ratio * 100.0:.2f}%"
 
 
-def _fmt_inr(amount: float) -> str:
-    return f"INR {amount:,.2f}"
+def _fmt_money(amount: float, currency: str = "INR") -> str:
+    return f"{currency} {amount:,.2f}"
 
 
 def _fmt_prob(prob: float) -> str:
@@ -37,6 +38,7 @@ def _format_stress_lines(
     symbol: str,
     stress_results: list[StressTestResult] | None,
     language: Literal["en", "hi"],
+    currency: str = "INR",
 ) -> str:
     if not stress_results:
         return ""
@@ -48,24 +50,24 @@ def _format_stress_lines(
         triggers = ", ".join(res.triggers_hit) if res.triggers_hit else "none"
         if language == "hi":
             impact_text = (
-                f"{symbol} असर: {_fmt_inr(impact)}"
+                f"{symbol} असर: {_fmt_money(impact, currency)}"
                 if impact is not None
-                else f"{symbol} असर: INR 0.00"
+                else f"{symbol} असर: {currency} 0.00"
             )
             lines.append(
                 f"- {res.scenario_name}: पोर्टफोलियो बदलाव {res.scenario_return_pct:+.2f}%, "
-                f"तनाव के बाद मूल्य {_fmt_inr(res.stressed_nav)}, "
+                f"तनाव के बाद मूल्य {_fmt_money(res.stressed_nav, currency)}, "
                 f"अनुमानित गिरावट {dd_str}, {impact_text}, नियम अलर्ट: {triggers}."
             )
         else:
             impact_text = (
-                f"{symbol} impact: {_fmt_inr(impact)}"
+                f"{symbol} impact: {_fmt_money(impact, currency)}"
                 if impact is not None
-                else f"{symbol} impact: INR 0.00"
+                else f"{symbol} impact: {currency} 0.00"
             )
             lines.append(
                 f"- {res.scenario_name}: portfolio return {res.scenario_return_pct:+.2f}%, "
-                f"stressed value {_fmt_inr(res.stressed_nav)}, "
+                f"stressed value {_fmt_money(res.stressed_nav, currency)}, "
                 f"post-stress drawdown {dd_str}, {impact_text}, triggers: {triggers}."
             )
     return "\n".join(lines)
@@ -76,18 +78,25 @@ def _format_portfolio_section(
     forecast: ForecastRecord,
     portfolio: PortfolioState | None,
     language: Literal["en", "hi"],
+    portfolio_config: Optional[PortfolioConfig] = None,
 ) -> str:
+    cfg = portfolio_config or PortfolioConfig()
+    currency = cfg.currency
     if portfolio is None:
         if language == "hi":
             return (
                 f"अभी {asset.symbol} के लिए कोई सक्रिय पेपर पोर्टफोलियो स्थिति नहीं जुड़ी है। "
-                "मानक सुरक्षा नियम: किसी एक शेयर में अधिकतम 25.00% निवेश, एक सेक्टर में अधिकतम "
-                "40.00% निवेश, और कुल गिरावट 10.00% होने पर कम से कम 50.00% नकद (INR) सुरक्षित रखा जाता है।"
+                f"मानक सुरक्षा नियम: किसी एक शेयर में अधिकतम {_fmt_pct(cfg.max_position_weight)} निवेश, "
+                f"एक सेक्टर में अधिकतम {_fmt_pct(cfg.max_sector_weight)} निवेश, और कुल गिरावट "
+                f"{_fmt_pct(cfg.drawdown_trigger)} होने पर कम से कम {_fmt_pct(cfg.drawdown_cash_floor)} "
+                f"नकद ({currency}) सुरक्षित रखा जाता है।"
             )
         return (
             f"No paper portfolio snapshot is attached yet for {asset.symbol}. "
-            "Standard safety rules cap any single stock at 25.00%, cap any single sector at 40.00%, "
-            "and require at least 50.00% cash (INR) if portfolio drawdown reaches 10.00%."
+            f"Standard safety rules cap any single stock at {_fmt_pct(cfg.max_position_weight)}, "
+            f"cap any single sector at {_fmt_pct(cfg.max_sector_weight)}, and require at least "
+            f"{_fmt_pct(cfg.drawdown_cash_floor)} cash ({currency}) if portfolio drawdown reaches "
+            f"{_fmt_pct(cfg.drawdown_trigger)}."
         )
 
     holding = next((h for h in portfolio.holdings if h.symbol == asset.symbol), None)
@@ -99,7 +108,7 @@ def _format_portfolio_section(
         if holding is not None:
             parts.append(
                 f"पेपर पोर्टफोलियो में {asset.symbol} ({asset.sector}) के {holding.shares:g} शेयर "
-                f"{_fmt_inr(holding.price)} प्रति शेयर पर हैं, कुल मूल्य {_fmt_inr(holding.market_value)} "
+                f"{_fmt_money(holding.price, currency)} प्रति शेयर पर हैं, कुल मूल्य {_fmt_money(holding.market_value, currency)} "
                 f"(हिस्सा {_fmt_pct(holding.weight)})।"
             )
         else:
@@ -111,7 +120,7 @@ def _format_portfolio_section(
             parts.append(f"पेपर पोर्टफोलियो में {asset.symbol} की हिस्सेदारी 0.00% है ({reason_note})।")
 
         parts.append(
-            f"कुल पोर्टफोलियो मूल्य {_fmt_inr(portfolio.nav)}, नकद {_fmt_inr(portfolio.cash)} "
+            f"कुल पोर्टफोलियो मूल्य {_fmt_money(portfolio.nav, currency)}, नकद {_fmt_money(portfolio.cash, currency)} "
             f"({_fmt_pct(portfolio.cash_weight)}), वर्तमान गिरावट {_fmt_pct(portfolio.drawdown)}।"
         )
         if portfolio.drawdown_triggered:
@@ -133,7 +142,7 @@ def _format_portfolio_section(
     if holding is not None:
         parts.append(
             f"In the paper portfolio, {asset.symbol} ({asset.sector}) holds {holding.shares:g} shares "
-            f"at {_fmt_inr(holding.price)} each, worth {_fmt_inr(holding.market_value)} "
+            f"at {_fmt_money(holding.price, currency)} each, worth {_fmt_money(holding.market_value, currency)} "
             f"({_fmt_pct(holding.weight)} of the portfolio)."
         )
     else:
@@ -145,7 +154,7 @@ def _format_portfolio_section(
         parts.append(f"The paper portfolio currently holds 0.00% in {asset.symbol} ({reason_note}).")
 
     parts.append(
-        f"Total portfolio value is {_fmt_inr(portfolio.nav)}, with {_fmt_inr(portfolio.cash)} "
+        f"Total portfolio value is {_fmt_money(portfolio.nav, currency)}, with {_fmt_money(portfolio.cash, currency)} "
         f"({_fmt_pct(portfolio.cash_weight)}) held safely in cash and current drawdown at "
         f"{_fmt_pct(portfolio.drawdown)}."
     )
@@ -174,6 +183,8 @@ def build_beginner_explanation(
     portfolio: PortfolioState | None = None,
     stress_results: list[StressTestResult] | None = None,
     language: Literal["en", "hi"] = "en",
+    *,
+    portfolio_config: Optional[PortfolioConfig] = None,
 ) -> dict[str, str]:
     """Build structured, jargon-free beginner explanation sections in English or Hindi.
 
@@ -183,10 +194,14 @@ def build_beginner_explanation(
     if language not in ("en", "hi"):
         raise ValueError(f"Unsupported language {language!r}; expected 'en' or 'hi'.")
 
+    cfg = portfolio_config or PortfolioConfig()
+    currency = cfg.currency
     evidence_ids = _dedup_ids(forecast, synthesis)
-    end_session_text = str(forecast.end_session) if forecast.end_session else "T+20"
-    stress_block = _format_stress_lines(asset.symbol, stress_results, language)
-    portfolio_section = _format_portfolio_section(asset, forecast, portfolio, language)
+    end_session_text = str(forecast.end_session) if forecast.end_session else f"T+{forecast.horizon_sessions}"
+    stress_block = _format_stress_lines(asset.symbol, stress_results, language, currency=currency)
+    portfolio_section = _format_portfolio_section(
+        asset, forecast, portfolio, language, portfolio_config=cfg
+    )
 
     if language == "hi":
         prob_badge = (
@@ -253,7 +268,7 @@ def build_beginner_explanation(
         )
         uncertainty_and_disclaimer = (
             f"खुली अनिश्चितताएँ: {uncertainties}। "
-            "अस्वीकरण (Disclaimer): यह आउटपुट केवल शैक्षिक पेपर-पोर्टफोलियो सिमुलेशन (INR) है। "
+            f"अस्वीकरण (Disclaimer): यह आउटपुट केवल शैक्षिक पेपर-पोर्टफोलियो सिमुलेशन ({currency}) है। "
             "यह निवेश सलाह नहीं है (SEBI-पंजीकृत सिफारिश या शेयर खरीदने/बेचने की सलाह नहीं)।"
         )
 
@@ -330,7 +345,7 @@ def build_beginner_explanation(
         )
         uncertainty_and_disclaimer = (
             f"Open uncertainties: {uncertainties}. "
-            "Disclaimer: This summary is an educational paper-portfolio simulation in INR and is "
+            f"Disclaimer: This summary is an educational paper-portfolio simulation in {currency} and is "
             "NOT SEBI-registered investment advice or a recommendation to buy or sell securities."
         )
 

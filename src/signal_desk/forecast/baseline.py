@@ -5,8 +5,31 @@ from __future__ import annotations
 import math
 
 
+_TIE_EPS = 1e-12
+
+
 def _is_valid_price(value: float) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0.0
+
+
+def _collect_completed_outcomes(
+    symbol_closes: list[float],
+    bench_closes: list[float],
+    as_of_idx: int,
+    horizon: int,
+) -> tuple[list[float], list[float], list[float]]:
+    """Slice strictly <= as_of_idx and collect completed non-leaking binary outperformance outcomes."""
+    s = symbol_closes[: as_of_idx + 1]
+    b = bench_closes[: as_of_idx + 1]
+    outcomes: list[float] = []
+    for t in range(0, len(s) - horizon):
+        end_t = t + horizon
+        if not (_is_valid_price(s[t]) and _is_valid_price(s[end_t]) and _is_valid_price(b[t]) and _is_valid_price(b[end_t])):
+            continue
+        stock_ret = (s[end_t] / s[t]) - 1.0
+        bench_ret = (b[end_t] / b[t]) - 1.0
+        outcomes.append(1.0 if (stock_ret - bench_ret) > _TIE_EPS else 0.0)
+    return s, b, outcomes
 
 
 def compute_past_only_base_rate(
@@ -23,20 +46,7 @@ def compute_past_only_base_rate(
     if horizon < 1:
         raise ValueError("horizon must be >= 1")
 
-    # Strictly slice up to as_of_idx so future data cannot be touched.
-    s = symbol_closes[: as_of_idx + 1]
-    b = bench_closes[: as_of_idx + 1]
-
-    outcomes: list[float] = []
-    for t in range(0, len(s) - horizon):
-        end_t = t + horizon
-        # Guarantee end_t <= as_of_idx by construction of s/b slice
-        if not (_is_valid_price(s[t]) and _is_valid_price(s[end_t]) and _is_valid_price(b[t]) and _is_valid_price(b[end_t])):
-            continue
-        stock_ret = (s[end_t] / s[t]) - 1.0
-        bench_ret = (b[end_t] / b[t]) - 1.0
-        outcomes.append(1.0 if stock_ret > bench_ret else 0.0)
-
+    _, _, outcomes = _collect_completed_outcomes(symbol_closes, bench_closes, as_of_idx, horizon)
     if not outcomes:
         return 0.50
     return (sum(outcomes) + 1.0) / (len(outcomes) + 2.0)
@@ -62,19 +72,7 @@ def compute_trailing_baseline(
     if horizon < 1 or lookback < 1:
         raise ValueError("horizon and lookback must be >= 1")
 
-    # Structurally isolate past observations only (strictly <= as_of_idx).
-    s = symbol_closes[: as_of_idx + 1]
-    b = bench_closes[: as_of_idx + 1]
-
-    outcomes: list[float] = []
-    for t in range(0, len(s) - horizon):
-        end_t = t + horizon
-        if not (_is_valid_price(s[t]) and _is_valid_price(s[end_t]) and _is_valid_price(b[t]) and _is_valid_price(b[end_t])):
-            continue
-        stock_ret = (s[end_t] / s[t]) - 1.0
-        bench_ret = (b[end_t] / b[t]) - 1.0
-        outcomes.append(1.0 if stock_ret > bench_ret else 0.0)
-
+    s, b, outcomes = _collect_completed_outcomes(symbol_closes, bench_closes, as_of_idx, horizon)
     empirical_rate = (sum(outcomes) + 2.0) / (len(outcomes) + 4.0) if outcomes else 0.50
 
     momentum_signal = 0.50

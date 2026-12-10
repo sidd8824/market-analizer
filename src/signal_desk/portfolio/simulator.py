@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Iterable
+from typing import Callable, Iterable
 
 from signal_desk.models import (
     AssetSpec,
@@ -21,15 +21,16 @@ _WEIGHT_TOL = 1e-9
 
 
 def _latest_forecasts_by_symbol(forecasts: Iterable[ForecastRecord]) -> dict[str, ForecastRecord]:
-    """Keep the latest forecast version per symbol in deterministic first-seen order."""
+    """Keep the latest forecast version per symbol (case-normalized) in first-seen order."""
     latest: dict[str, ForecastRecord] = {}
     for fc in forecasts:
-        existing = latest.get(fc.symbol)
+        sym_key = fc.symbol.strip().upper()
+        existing = latest.get(sym_key)
         if existing is None:
-            latest[fc.symbol] = fc
+            latest[sym_key] = fc
             continue
         if (fc.version, fc.issued_at) >= (existing.version, existing.issued_at):
-            latest[fc.symbol] = fc
+            latest[sym_key] = fc
     return latest
 
 
@@ -48,14 +49,14 @@ def propose_weights_from_forecasts(
     latest = _latest_forecasts_by_symbol(forecasts)
     raw_weights: dict[str, float] = {}
 
-    for symbol, fc in latest.items():
+    for sym_key, fc in latest.items():
         if fc.abstained or fc.probability is None or fc.probability <= 0.50:
-            raw_weights[symbol] = 0.0
+            raw_weights[sym_key] = 0.0
         else:
-            raw_weights[symbol] = min(1.0, max(0.0, (fc.probability - 0.50) * 2.0))
+            raw_weights[sym_key] = min(1.0, max(0.0, (fc.probability - 0.50) * 2.0))
 
     total = sum(raw_weights.values())
-    if total > 1.0 + 1e-12:
+    if total > 1.0 + _WEIGHT_TOL:
         raw_weights = {sym: w / total for sym, w in raw_weights.items()}
 
     return raw_weights
@@ -77,6 +78,157 @@ def _resolve_as_of(
 def _add_unique(items: list[str], value: str) -> None:
     if value not in items:
         items.append(value)
+
+
+def _scale_tradeable_group(
+    symbols: list[str],
+    working_weights: dict[str, float],
+    locked_missing_symbols: set[str],
+    cap_total: float,
+    rule_name: str,
+    reason_builder: Callable[[str, float, float], str],
+    rule_adjustments: list[RuleAdjustment],
+) -> float:
+    """Scale tradeable weights in a symbol group so total <= cap_total, returning locked weight."""
+    locked_total = sum(working_weights[s] for s in symbols if s in locked_missing_symbols)
+    tradeable_syms = [
+        s
+        for s in symbols
+        if s not in locked_missing_symbols and working_weights[s] > _WEIGHT_TOL
+    ]
+    tradeable_total = sum(working_weights[s] for s in tradeable_syms)
+    target_tradeable = max(0.0, cap_total - locked_total)
+    if tradeable_total > _WEIGHT_TOL:
+        scale = min(1.0, target_tradeable / tradeable_total)
+        for s in tradeable_syms:
+            prev = working_weights[s]
+            new_w = prev * scale
+            if abs(prev - new_w) > _WEIGHT_TOL:
+                working_weights[s] = new_w
+                rule_adjustments.append(
+                    RuleAdjustment(
+                        symbol=s,
+                        proposed_weight=prev,
+                        accepted_weight=new_w,
+                        rule_name=rule_name,
+                        reason=reason_builder(s, prev, new_w),
+                    )
+                )
+    return locked_total
+
+
+def _apply_risk_caps(
+    eligible_symbols: list[str],
+    working_weights: dict[str, float],
+    assets: dict[str, AssetSpec],
+    locked_missing_symbols: set[str],
+    prior_weights_mtm: dict[str, float],
+    drawdown: float,
+    config: PortfolioConfig,
+    rule_adjustments: list[RuleAdjustment],
+    valuation_notes: list[str],
+) -> bool:
+    """Enforce position, sector, total-equity, and drawdown rules in deterministic order."""
+    for sym in eligible_symbols:
+        if working_weights[sym] > config.max_position_weight + _WEIGHT_TOL:
+            if sym in locked_missing_symbols:
+                valuation_notes.append(
+                    f"{sym}: weight {working_weights[sym]:.2%} exceeds max_position_weight "
+                    f"({config.max_position_weight:.2%}) but cannot trade without live quote."
+                )
+                continue
+            prev = working_weights[sym]
+            working_weights[sym] = config.max_position_weight
+            rule_adjustments.append(
+                RuleAdjustment(
+                    symbol=sym,
+                    proposed_weight=prev,
+                    accepted_weight=config.max_position_weight,
+                    rule_name="max_position_weight",
+                    reason=(
+                        f"Capped {sym} from {prev:.2%} to {config.max_position_weight:.2%} "
+                        "single-position limit."
+                    ),
+                )
+            )
+
+    sector_groups: dict[str, list[str]] = {}
+    for sym in eligible_symbols:
+        sector_groups.setdefault(assets[sym].sector, []).append(sym)
+
+    for sector, sector_syms in sector_groups.items():
+        sector_total = sum(working_weights[s] for s in sector_syms)
+        if sector_total > config.max_sector_weight + _WEIGHT_TOL:
+            _scale_tradeable_group(
+                sector_syms,
+                working_weights,
+                locked_missing_symbols,
+                config.max_sector_weight,
+                "max_sector_weight",
+                lambda s, prev, new_w, sec=sector, tot=sector_total: (
+                    f"Scaled {s} in sector '{sec}' from {prev:.2%} to {new_w:.2%} to enforce "
+                    f"{config.max_sector_weight:.2%} sector cap (sector total was {tot:.2%})."
+                ),
+                rule_adjustments,
+            )
+
+    total_equity = sum(working_weights.values())
+    if total_equity > 1.0 + _WEIGHT_TOL:
+        _scale_tradeable_group(
+            eligible_symbols,
+            working_weights,
+            locked_missing_symbols,
+            1.0,
+            "max_total_weight",
+            lambda s, prev, new_w: (
+                f"Scaled {s} from {prev:.2%} to {new_w:.2%} to preserve "
+                "100% long-only capital limit."
+            ),
+            rule_adjustments,
+        )
+
+    drawdown_triggered = drawdown >= config.drawdown_trigger - _WEIGHT_TOL
+    if drawdown_triggered:
+        for sym in eligible_symbols:
+            prior_w = prior_weights_mtm.get(sym, 0.0)
+            if working_weights[sym] > prior_w + _WEIGHT_TOL:
+                prev = working_weights[sym]
+                working_weights[sym] = prior_w
+                rule_adjustments.append(
+                    RuleAdjustment(
+                        symbol=sym,
+                        proposed_weight=prev,
+                        accepted_weight=prior_w,
+                        rule_name="drawdown_trigger",
+                        reason=(
+                            f"Drawdown {drawdown:.2%} >= {config.drawdown_trigger:.2%} trigger: "
+                            f"blocked increasing {sym} above prior weight {prior_w:.2%}."
+                        ),
+                    )
+                )
+
+        max_equity_weight = max(0.0, 1.0 - config.drawdown_cash_floor)
+        eq_total = sum(working_weights.values())
+        if eq_total > max_equity_weight + _WEIGHT_TOL:
+            locked_total = _scale_tradeable_group(
+                eligible_symbols,
+                working_weights,
+                locked_missing_symbols,
+                max_equity_weight,
+                "drawdown_trigger",
+                lambda s, prev, new_w: (
+                    f"Drawdown {drawdown:.2%} >= {config.drawdown_trigger:.2%} "
+                    f"trigger: scaled {s} from {prev:.2%} to {new_w:.2%} to "
+                    f"enforce {config.drawdown_cash_floor:.2%} cash floor."
+                ),
+                rule_adjustments,
+            )
+            if locked_total > max_equity_weight + _WEIGHT_TOL:
+                valuation_notes.append(
+                    f"Drawdown cash floor ({config.drawdown_cash_floor:.0%}) constrained by "
+                    f"untradeable missing-quote holdings ({locked_total:.2%})."
+                )
+    return drawdown_triggered
 
 
 def rebalance_portfolio(
@@ -246,162 +398,18 @@ def rebalance_portfolio(
                         )
                     )
 
-    # Rule 1: max_position_weight
-    for sym in eligible_symbols:
-        if working_weights[sym] > config.max_position_weight + 1e-12:
-            if sym in locked_missing_symbols:
-                valuation_notes.append(
-                    f"{sym}: weight {working_weights[sym]:.2%} exceeds max_position_weight "
-                    f"({config.max_position_weight:.2%}) but cannot trade without live quote."
-                )
-                continue
-            prev = working_weights[sym]
-            working_weights[sym] = config.max_position_weight
-            rule_adjustments.append(
-                RuleAdjustment(
-                    symbol=sym,
-                    proposed_weight=prev,
-                    accepted_weight=config.max_position_weight,
-                    rule_name="max_position_weight",
-                    reason=(
-                        f"Capped {sym} from {prev:.2%} to {config.max_position_weight:.2%} "
-                        "single-position limit."
-                    ),
-                )
-            )
-
-    # Rule 2: max_sector_weight
-    sector_groups: dict[str, list[str]] = {}
-    for sym in eligible_symbols:
-        sector_groups.setdefault(assets[sym].sector, []).append(sym)
-
-    for sector, sector_syms in sector_groups.items():
-        sector_total = sum(working_weights[s] for s in sector_syms)
-        if sector_total > config.max_sector_weight + 1e-12:
-            locked_sector = sum(
-                working_weights[s] for s in sector_syms if s in locked_missing_symbols
-            )
-            tradeable_syms = [
-                s
-                for s in sector_syms
-                if s not in locked_missing_symbols and working_weights[s] > _WEIGHT_TOL
-            ]
-            tradeable_total = sum(working_weights[s] for s in tradeable_syms)
-            target_tradeable = max(0.0, config.max_sector_weight - locked_sector)
-            if tradeable_total > _WEIGHT_TOL:
-                scale = min(1.0, target_tradeable / tradeable_total)
-                for s in tradeable_syms:
-                    prev = working_weights[s]
-                    new_w = prev * scale
-                    if abs(prev - new_w) > 1e-12:
-                        working_weights[s] = new_w
-                        rule_adjustments.append(
-                            RuleAdjustment(
-                                symbol=s,
-                                proposed_weight=prev,
-                                accepted_weight=new_w,
-                                rule_name="max_sector_weight",
-                                reason=(
-                                    f"Scaled {s} in sector '{sector}' from {prev:.2%} to "
-                                    f"{new_w:.2%} to enforce {config.max_sector_weight:.2%} "
-                                    f"sector cap (sector total was {sector_total:.2%})."
-                                ),
-                            )
-                        )
-
-    # Long-only total weight cap (sum <= 1.0)
-    total_equity = sum(working_weights.values())
-    if total_equity > 1.0 + 1e-12:
-        locked_total = sum(
-            working_weights[s] for s in eligible_symbols if s in locked_missing_symbols
-        )
-        tradeable_syms = [
-            s
-            for s in eligible_symbols
-            if s not in locked_missing_symbols and working_weights[s] > _WEIGHT_TOL
-        ]
-        tradeable_total = sum(working_weights[s] for s in tradeable_syms)
-        target_tradeable = max(0.0, 1.0 - locked_total)
-        if tradeable_total > _WEIGHT_TOL:
-            scale = min(1.0, target_tradeable / tradeable_total)
-            for s in tradeable_syms:
-                prev = working_weights[s]
-                new_w = prev * scale
-                if abs(prev - new_w) > 1e-12:
-                    working_weights[s] = new_w
-                    rule_adjustments.append(
-                        RuleAdjustment(
-                            symbol=s,
-                            proposed_weight=prev,
-                            accepted_weight=new_w,
-                            rule_name="max_total_weight",
-                            reason=(
-                                f"Scaled {s} from {prev:.2%} to {new_w:.2%} to preserve "
-                                "100% long-only capital limit."
-                            ),
-                        )
-                    )
-
-    # Rule 3: drawdown_trigger
-    drawdown_triggered = drawdown >= config.drawdown_trigger - 1e-12
-    if drawdown_triggered:
-        # Block increasing exposure to any symbol (or opening new positions) during drawdown.
-        for sym in eligible_symbols:
-            prior_w = prior_weights_mtm.get(sym, 0.0)
-            if working_weights[sym] > prior_w + _WEIGHT_TOL:
-                prev = working_weights[sym]
-                working_weights[sym] = prior_w
-                rule_adjustments.append(
-                    RuleAdjustment(
-                        symbol=sym,
-                        proposed_weight=prev,
-                        accepted_weight=prior_w,
-                        rule_name="drawdown_trigger",
-                        reason=(
-                            f"Drawdown {drawdown:.2%} >= {config.drawdown_trigger:.2%} trigger: "
-                            f"blocked increasing {sym} above prior weight {prior_w:.2%}."
-                        ),
-                    )
-                )
-
-        max_equity_weight = max(0.0, 1.0 - config.drawdown_cash_floor)
-        eq_total = sum(working_weights.values())
-        if eq_total > max_equity_weight + 1e-12:
-            locked_total = sum(
-                working_weights[s] for s in eligible_symbols if s in locked_missing_symbols
-            )
-            tradeable_syms = [
-                s
-                for s in eligible_symbols
-                if s not in locked_missing_symbols and working_weights[s] > _WEIGHT_TOL
-            ]
-            tradeable_total = sum(working_weights[s] for s in tradeable_syms)
-            target_tradeable = max(0.0, max_equity_weight - locked_total)
-            if tradeable_total > _WEIGHT_TOL:
-                scale = min(1.0, target_tradeable / tradeable_total)
-                for s in tradeable_syms:
-                    prev = working_weights[s]
-                    new_w = prev * scale
-                    if abs(prev - new_w) > 1e-12:
-                        working_weights[s] = new_w
-                        rule_adjustments.append(
-                            RuleAdjustment(
-                                symbol=s,
-                                proposed_weight=prev,
-                                accepted_weight=new_w,
-                                rule_name="drawdown_trigger",
-                                reason=(
-                                    f"Drawdown {drawdown:.2%} >= {config.drawdown_trigger:.2%} "
-                                    f"trigger: scaled {s} from {prev:.2%} to {new_w:.2%} to "
-                                    f"enforce {config.drawdown_cash_floor:.2%} cash floor."
-                                ),
-                            )
-                        )
-            if locked_total > max_equity_weight + _WEIGHT_TOL:
-                valuation_notes.append(
-                    f"Drawdown cash floor ({config.drawdown_cash_floor:.0%}) constrained by "
-                    f"untradeable missing-quote holdings ({locked_total:.2%})."
-                )
+    # Rules 1-3: position cap, sector cap, total equity cap, and drawdown trigger
+    drawdown_triggered = _apply_risk_caps(
+        eligible_symbols,
+        working_weights,
+        assets,
+        locked_missing_symbols,
+        prior_weights_mtm,
+        drawdown,
+        config,
+        rule_adjustments,
+        valuation_notes,
+    )
 
     # Convert accepted weights into whole share quantities (flooring prevents cap breaches).
     holdings_data: list[tuple[str, str, float, float | None, float, float, FreshnessStatus, datetime | None]] = []
@@ -426,6 +434,20 @@ def rebalance_portfolio(
                 shares = float(math.floor((target_w * current_nav) / price))
 
             if shares <= 0.0:
+                reason = (
+                    f"Target allocation {target_w:.2%} ({target_w * current_nav:,.2f} {config.currency}) "
+                    f"is below 1 share price ({price:,.2f} {config.currency}); floored to 0 shares."
+                )
+                rule_adjustments.append(
+                    RuleAdjustment(
+                        symbol=sym,
+                        proposed_weight=target_w,
+                        accepted_weight=0.0,
+                        rule_name="whole_share_floor",
+                        reason=reason,
+                    )
+                )
+                valuation_notes.append(f"{sym}: {reason}")
                 continue
 
             if prior_h is None:

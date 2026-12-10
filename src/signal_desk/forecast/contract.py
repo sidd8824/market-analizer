@@ -21,6 +21,17 @@ EVENT_DEFINITION = "stock close-to-close return exceeds NIFTY50 over next 20 tra
 RETURN_BASIS = "close_to_close_excess_over_benchmark"
 
 
+def build_event_definition(
+    benchmark_name: str = "NIFTY 50",
+    horizon_sessions: int = 20,
+) -> str:
+    """Build dynamic falsifiable event definition from benchmark name and horizon."""
+    return (
+        f"stock close-to-close return exceeds {benchmark_name} "
+        f"over next {horizon_sessions} trading sessions"
+    )
+
+
 def estimate_end_session(
     start_session: date,
     horizon_sessions: int = 20,

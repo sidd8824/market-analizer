@@ -26,6 +26,9 @@ dev = [
     "pytest>=8.0",
 ]
 
+[project.scripts]
+signal-desk = "signal_desk.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

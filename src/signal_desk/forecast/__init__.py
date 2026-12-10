@@ -4,6 +4,7 @@ from signal_desk.forecast.baseline import compute_past_only_base_rate, compute_t
 from signal_desk.forecast.contract import (
     EVENT_DEFINITION,
     RETURN_BASIS,
+    build_event_definition,
     create_forecast_record,
     estimate_end_session,
 )
@@ -12,6 +13,7 @@ from signal_desk.forecast.shock import (
     PriorAnalysisState,
     apply_market_shock,
     apply_market_shock_with_artifacts,
+    apply_market_shock_with_debate,
 )
 
 __all__ = [
@@ -20,6 +22,8 @@ __all__ = [
     "RETURN_BASIS",
     "apply_market_shock",
     "apply_market_shock_with_artifacts",
+    "apply_market_shock_with_debate",
+    "build_event_definition",
     "compute_past_only_base_rate",
     "compute_trailing_baseline",
     "create_forecast_record",

@@ -5,10 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+from datetime import datetime, timezone
 from typing import Iterable, Optional
 from urllib.parse import urlparse
 
-from signal_desk.config import TRUSTED_PRIMARY_DOMAINS
+from signal_desk.config import DEFAULT_MACRO_DOMAINS, TRUSTED_PRIMARY_DOMAINS
 from signal_desk.models import (
     EvidenceLocator,
     EvidenceRecord,
@@ -19,11 +20,15 @@ from signal_desk.models import (
     VerificationStatus,
 )
 
+DEFAULT_SIMILARITY_THRESHOLD = 0.72
+SHORT_TEXT_SIMILARITY_THRESHOLD = 0.80
+SUBSTRING_CONTAINMENT_THRESHOLD = 0.55
+
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff\u2060]")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SCRIPT_BLOCK_RE = re.compile(r"(?is)<\s*(script|style|iframe|object|embed)\b[^>]*>.*?<\s*/\s*\1\s*>")
 _WIRE_PREFIX_RE = re.compile(
-    r"(?i)^(?:breaking|update|updates|exclusive|flash|alert|pti|reuters|bloomberg|press release)\s*[:\-–—]\s*"
+    r"(?i)^(?:breaking|update|updates|exclusive|flash|alert|pti|reuters|bloomberg|syndicated|press release)\s*[:\-–—]\s*"
 )
 _NON_ALNUM_SPACE_RE = re.compile(r"[^a-z0-9\s]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
@@ -42,9 +47,11 @@ _STOPWORDS = frozenset(
         "for",
         "from",
         "has",
+        "have",
         "in",
         "is",
         "it",
+        "its",
         "of",
         "on",
         "or",
@@ -53,6 +60,7 @@ _STOPWORDS = frozenset(
         "to",
         "was",
         "were",
+        "will",
         "with",
     }
 )
@@ -199,7 +207,7 @@ def is_trusted_domain(
 
 def normalize_text_for_dedup(text: str) -> str:
     """Normalize headline or excerpt text for deterministic duplicate detection."""
-    cleaned = sanitize_external_text(text).lower()
+    cleaned = sanitize_external_text(text).lower().replace("'s", " ")
     cleaned = _WIRE_PREFIX_RE.sub("", cleaned)
     cleaned = _NON_ALNUM_SPACE_RE.sub(" ", cleaned)
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
@@ -216,11 +224,45 @@ def _meaningful_tokens(norm_text: str) -> set[str]:
     return {tok for tok in norm_text.split() if tok and tok not in _STOPWORDS}
 
 
+def classify_evidence_freshness(
+    published_at: Optional[datetime | str],
+    *,
+    now: Optional[datetime] = None,
+    stale_after_hours: float = 72.0,
+    default_when_missing: FreshnessStatus = FreshnessStatus.UNKNOWN,
+) -> FreshnessStatus:
+    """Classify an evidence record's freshness based on publication timestamp age."""
+    if published_at is None:
+        return default_when_missing
+    if isinstance(published_at, str):
+        try:
+            pub_dt = datetime.fromisoformat(published_at.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return default_when_missing
+    else:
+        pub_dt = published_at
+    if pub_dt.tzinfo is None:
+        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+    else:
+        pub_dt = pub_dt.astimezone(timezone.utc)
+
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    else:
+        ref_now = ref_now.astimezone(timezone.utc)
+
+    age_hours = max(0.0, (ref_now - pub_dt).total_seconds() / 3600.0)
+    return FreshnessStatus.STALE if age_hours > stale_after_hours else FreshnessStatus.FRESH
+
+
 def is_near_duplicate(
     text_a: str,
     text_b: str,
     hash_a: Optional[str] = None,
     hash_b: Optional[str] = None,
+    *,
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
 ) -> bool:
     """Return True if two texts represent the same or syndicated near-identical item."""
     if hash_a and hash_b and hash_a == hash_b:
@@ -241,12 +283,16 @@ def is_near_duplicate(
     jaccard = intersection / union if union else 0.0
 
     shorter, longer = (norm_a, norm_b) if len(norm_a) <= len(norm_b) else (norm_b, norm_a)
-    if len(shorter) >= 28 and shorter in longer and jaccard >= 0.55:
+    if len(shorter) >= 28 and shorter in longer and jaccard >= SUBSTRING_CONTAINMENT_THRESHOLD:
         return True
 
     min_len = min(len(tokens_a), len(tokens_b))
-    threshold = 0.80 if min_len < 5 else 0.72
-    return jaccard >= threshold
+    effective_threshold = (
+        max(similarity_threshold, SHORT_TEXT_SIMILARITY_THRESHOLD)
+        if min_len < 5
+        else similarity_threshold
+    )
+    return jaccard >= effective_threshold
 
 
 def _find_matching_existing(
@@ -283,6 +329,69 @@ def _build_dedup_group_id(seed_text: str) -> str:
     return f"dedup-{compute_content_hash(seed_text)[:12]}"
 
 
+def _classify_single_record(
+    rec: EvidenceRecord,
+    seen_pool: list[EvidenceRecord],
+    trusted_domains: tuple[str, ...],
+) -> tuple[VerificationStatus, EvidenceRecord]:
+    """Classify and sanitize one EvidenceRecord into verified, pending, or quarantined."""
+    injection_codes = detect_prompt_injection(rec.excerpt)
+    if rec.title:
+        injection_codes.extend(
+            c for c in detect_prompt_injection(rec.title) if c not in injection_codes
+        )
+    if detect_prompt_injection(rec.canonical_url) and "PROMPT_INJECTION_URL" not in injection_codes:
+        injection_codes.append("PROMPT_INJECTION_URL")
+
+    clean_excerpt = sanitize_external_text(rec.excerpt) or "[empty-after-sanitization]"
+    clean_title = sanitize_external_text(rec.title) if rec.title else None
+    content_hash = rec.content_hash or compute_content_hash(clean_title or clean_excerpt)
+    reasons = list(dict.fromkeys(rec.reason_codes))
+
+    match = _find_matching_existing(clean_excerpt, clean_title, content_hash, seen_pool)
+    dedup_group_id = rec.dedup_group_id
+    if match is not None:
+        dedup_group_id = match.dedup_group_id or _build_dedup_group_id(match.title or match.excerpt)
+        if "DUPLICATE_GROUP_LINKED" not in reasons:
+            reasons.append("DUPLICATE_GROUP_LINKED")
+    elif not dedup_group_id:
+        dedup_group_id = _build_dedup_group_id(clean_title or clean_excerpt)
+
+    def _finish(status: VerificationStatus, *extra_reasons: str) -> tuple[VerificationStatus, EvidenceRecord]:
+        for code in extra_reasons:
+            if code and code not in reasons:
+                reasons.append(code)
+        updated = rec.model_copy(
+            update={
+                "excerpt": clean_excerpt,
+                "title": clean_title,
+                "content_hash": content_hash,
+                "dedup_group_id": dedup_group_id,
+                "verification_status": status,
+                "reason_codes": reasons,
+            }
+        )
+        return status, updated
+
+    if injection_codes:
+        return _finish(VerificationStatus.QUARANTINED, *injection_codes, "PROMPT_INJECTION_DETECTED")
+    if rec.verification_status == VerificationStatus.QUARANTINED:
+        return _finish(VerificationStatus.QUARANTINED, "PRESERVED_QUARANTINED_STATUS")
+
+    trusted, domain = is_trusted_domain(rec.canonical_url, trusted_domains=trusted_domains)
+    if domain is None:
+        return _finish(VerificationStatus.QUARANTINED, "INVALID_OR_UNSAFE_URL")
+    if rec.is_synthetic:
+        return _finish(VerificationStatus.PENDING_VERIFICATION, "SYNTHETIC_SOURCE_UNVERIFIED")
+    if not trusted or (rec.source_type == SourceType.USER_SUBMISSION and not trusted):
+        return _finish(VerificationStatus.PENDING_VERIFICATION, "UNVERIFIED_SOURCE_DOMAIN")
+    if rec.verification_status == VerificationStatus.PENDING_VERIFICATION:
+        return _finish(VerificationStatus.PENDING_VERIFICATION, "PENDING_AUTHORITATIVE_CONFIRMATION")
+    if not _has_verifiable_fact_structure(clean_excerpt, rec.canonical_url):
+        return _finish(VerificationStatus.PENDING_VERIFICATION, "INSUFFICIENT_VERIFIABLE_STRUCTURE")
+    return _finish(VerificationStatus.VERIFIED, f"TRUSTED_DOMAIN:{domain}")
+
+
 def ingest_and_verify(
     records: list[EvidenceRecord],
     existing_records: list[EvidenceRecord] | None = None,
@@ -295,168 +404,16 @@ def ingest_and_verify(
     verified: list[EvidenceRecord] = []
     pending: list[EvidenceRecord] = []
     quarantined: list[EvidenceRecord] = []
-
     seen_pool: list[EvidenceRecord] = list(existing_records or [])
 
+    buckets = {
+        VerificationStatus.VERIFIED: verified,
+        VerificationStatus.PENDING_VERIFICATION: pending,
+        VerificationStatus.QUARANTINED: quarantined,
+    }
     for rec in records:
-        injection_codes = detect_prompt_injection(rec.excerpt)
-        if rec.title:
-            injection_codes.extend(
-                c for c in detect_prompt_injection(rec.title) if c not in injection_codes
-            )
-        if detect_prompt_injection(rec.canonical_url):
-            if "PROMPT_INJECTION_URL" not in injection_codes:
-                injection_codes.append("PROMPT_INJECTION_URL")
-
-        clean_excerpt = sanitize_external_text(rec.excerpt) or "[empty-after-sanitization]"
-        clean_title = sanitize_external_text(rec.title) if rec.title else None
-        content_hash = rec.content_hash or compute_content_hash(clean_title or clean_excerpt)
-        reasons = list(dict.fromkeys(rec.reason_codes))
-
-        match = _find_matching_existing(clean_excerpt, clean_title, content_hash, seen_pool)
-        dedup_group_id = rec.dedup_group_id
-        if match is not None:
-            dedup_group_id = match.dedup_group_id or _build_dedup_group_id(match.title or match.excerpt)
-            if "DUPLICATE_GROUP_LINKED" not in reasons:
-                reasons.append("DUPLICATE_GROUP_LINKED")
-        elif not dedup_group_id:
-            dedup_group_id = _build_dedup_group_id(clean_title or clean_excerpt)
-
-        if injection_codes:
-            for code in injection_codes:
-                if code not in reasons:
-                    reasons.append(code)
-            if "PROMPT_INJECTION_DETECTED" not in reasons:
-                reasons.append("PROMPT_INJECTION_DETECTED")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "verification_status": VerificationStatus.QUARANTINED,
-                    "reason_codes": reasons,
-                }
-            )
-            quarantined.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        if rec.verification_status == VerificationStatus.QUARANTINED:
-            if "PRESERVED_QUARANTINED_STATUS" not in reasons:
-                reasons.append("PRESERVED_QUARANTINED_STATUS")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "reason_codes": reasons,
-                }
-            )
-            quarantined.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        trusted, domain = is_trusted_domain(rec.canonical_url, trusted_domains=trusted_domains)
-        if domain is None:
-            if "INVALID_OR_UNSAFE_URL" not in reasons:
-                reasons.append("INVALID_OR_UNSAFE_URL")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "verification_status": VerificationStatus.QUARANTINED,
-                    "reason_codes": reasons,
-                }
-            )
-            quarantined.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        if rec.is_synthetic:
-            if "SYNTHETIC_SOURCE_UNVERIFIED" not in reasons:
-                reasons.append("SYNTHETIC_SOURCE_UNVERIFIED")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "verification_status": VerificationStatus.PENDING_VERIFICATION,
-                    "reason_codes": reasons,
-                }
-            )
-            pending.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        if not trusted or rec.source_type == SourceType.USER_SUBMISSION and not trusted:
-            if "UNVERIFIED_SOURCE_DOMAIN" not in reasons:
-                reasons.append("UNVERIFIED_SOURCE_DOMAIN")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "verification_status": VerificationStatus.PENDING_VERIFICATION,
-                    "reason_codes": reasons,
-                }
-            )
-            pending.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        if rec.verification_status == VerificationStatus.PENDING_VERIFICATION:
-            if "PENDING_AUTHORITATIVE_CONFIRMATION" not in reasons:
-                reasons.append("PENDING_AUTHORITATIVE_CONFIRMATION")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "reason_codes": reasons,
-                }
-            )
-            pending.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        if not _has_verifiable_fact_structure(clean_excerpt, rec.canonical_url):
-            if "INSUFFICIENT_VERIFIABLE_STRUCTURE" not in reasons:
-                reasons.append("INSUFFICIENT_VERIFIABLE_STRUCTURE")
-            updated = rec.model_copy(
-                update={
-                    "excerpt": clean_excerpt,
-                    "title": clean_title,
-                    "content_hash": content_hash,
-                    "dedup_group_id": dedup_group_id,
-                    "verification_status": VerificationStatus.PENDING_VERIFICATION,
-                    "reason_codes": reasons,
-                }
-            )
-            pending.append(updated)
-            seen_pool.append(updated)
-            continue
-
-        domain_code = f"TRUSTED_DOMAIN:{domain}"
-        if domain_code not in reasons:
-            reasons.append(domain_code)
-        updated = rec.model_copy(
-            update={
-                "excerpt": clean_excerpt,
-                "title": clean_title,
-                "content_hash": content_hash,
-                "dedup_group_id": dedup_group_id,
-                "verification_status": VerificationStatus.VERIFIED,
-                "reason_codes": reasons,
-            }
-        )
-        verified.append(updated)
+        status, updated = _classify_single_record(rec, seen_pool, trusted_domains)
+        buckets[status].append(updated)
         seen_pool.append(updated)
 
     return verified, pending, quarantined
@@ -466,6 +423,8 @@ def classify_shock_input(
     shock: MarketShockInput,
     existing_records: list[EvidenceRecord],
     trusted_domains: tuple[str, ...] = TRUSTED_PRIMARY_DOMAINS,
+    *,
+    macro_domains: tuple[str, ...] = DEFAULT_MACRO_DOMAINS,
 ) -> tuple[ShockClassification, EvidenceRecord | None, list[str]]:
     """Classify a Market Shock submission through injection, dedup, and trust gates.
 
@@ -586,13 +545,19 @@ def classify_shock_input(
         )
         return ShockClassification.PENDING_VERIFICATION, record, reasons
 
+    is_macro_source, _ = is_trusted_domain(shock.source_url, trusted_domains=macro_domains)
     source_type = (
         SourceType.MACRO_RELEASE
-        if "rbi.org.in" in domain
+        if is_macro_source or shock.symbol is None
         else SourceType.FILING
     )
     record_symbol = None if source_type == SourceType.MACRO_RELEASE else shock.symbol
     record_scope = "MACRO_IN" if source_type == SourceType.MACRO_RELEASE else scope
+    freshness = (
+        classify_evidence_freshness(shock.published_at, default_when_missing=FreshnessStatus.FRESH)
+        if shock.published_at is not None
+        else FreshnessStatus.FRESH
+    )
     reasons = [f"TRUSTED_DOMAIN:{domain}", "VERIFIABLE_FACT_STRUCTURE", "NO_INJECTION_DETECTED"]
     record = EvidenceRecord(
         evidence_id=f"ev-shock-verified-{content_hash[:10]}",
@@ -605,7 +570,7 @@ def classify_shock_input(
         locator=EvidenceLocator(section="Verified Market Shock Submission"),
         excerpt=clean_text,
         verification_status=VerificationStatus.VERIFIED,
-        freshness_status=FreshnessStatus.FRESH,
+        freshness_status=freshness,
         reason_codes=reasons,
         dedup_group_id=_build_dedup_group_id(clean_text),
         is_synthetic=False,

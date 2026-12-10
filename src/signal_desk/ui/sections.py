@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Optional
 
@@ -10,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from signal_desk.adapters import MarketShockPreset, PriceSnapshot, load_market_shock_presets
-from signal_desk.config import BENCHMARK_SYMBOL, DeskSettings, get_settings
+from signal_desk.config import DeskSettings, get_settings
 from signal_desk.ingestion import is_trusted_domain, sanitize_external_text
 from signal_desk.models import (
     AssetSpec,
@@ -187,8 +188,10 @@ def _render_evaluation_panel(
     sym_eval: Optional[EvaluationSummary],
     overall_eval: Optional[EvaluationSummary],
     resolved_rows: list[Any],
+    *,
+    horizon_sessions: int = 20,
 ) -> None:
-    st.markdown("#### Walk-Forward Calibration (Purged Non-Overlapping 20-Session Windows)")
+    st.markdown(f"#### Walk-Forward Calibration (Purged Non-Overlapping {horizon_sessions}-Session Windows)")
     target_eval = sym_eval or overall_eval
     if target_eval is None or target_eval.evaluation_status != EvaluationStatus.EVALUATED:
         status_label = target_eval.evaluation_status.value if target_eval else "no_forecasts"
@@ -244,12 +247,16 @@ def _render_price_chart_and_table(
     symbol: str,
     stock_snap: Optional[PriceSnapshot],
     bench_snap: Optional[PriceSnapshot],
+    *,
+    bench_symbol: str = "^NSEI",
+    bench_name: str = "NIFTY 50",
 ) -> None:
     st.markdown("#### Price Trend & Exact Tabular Data")
     if stock_snap is None or bench_snap is None:
-        st.warning(f"Aligned price snapshot unavailable for {symbol} or {BENCHMARK_SYMBOL}.")
+        st.warning(f"Aligned price snapshot unavailable for {symbol} or {bench_symbol}.")
         return
 
+    currency = stock_snap.currency
     bench_map = dict(zip(bench_snap.dates, bench_snap.closes))
     rows: list[dict[str, Any]] = []
     for idx, dt in enumerate(stock_snap.dates):
@@ -258,8 +265,8 @@ def _render_price_chart_and_table(
         rows.append(
             {
                 "Date": dt.isoformat(),
-                f"{symbol} Close (INR)": round(s_close, 2),
-                "NIFTY 50 Close": round(b_close, 2) if b_close is not None else None,
+                f"{symbol} Close ({currency})": round(s_close, 2),
+                f"{bench_name} Close": round(b_close, 2) if b_close is not None else None,
                 "Open": round(stock_snap.opens[idx], 2) if idx < len(stock_snap.opens) else None,
                 "High": round(stock_snap.highs[idx], 2) if idx < len(stock_snap.highs) else None,
                 "Low": round(stock_snap.lows[idx], 2) if idx < len(stock_snap.lows) else None,
@@ -272,15 +279,15 @@ def _render_price_chart_and_table(
         st.info("No price sessions available to plot.")
         return
 
-    base_stock = df[f"{symbol} Close (INR)"].iloc[0] or 1.0
-    valid_bench = df["NIFTY 50 Close"].dropna()
+    base_stock = df[f"{symbol} Close ({currency})"].iloc[0] or 1.0
+    valid_bench = df[f"{bench_name} Close"].dropna()
     base_bench = valid_bench.iloc[0] if not valid_bench.empty and valid_bench.iloc[0] else 1.0
 
     chart_df = pd.DataFrame(
         {
             "Date": pd.to_datetime(df["Date"]),
-            f"{symbol} (Base 100)": (df[f"{symbol} Close (INR)"] / base_stock) * 100.0,
-            "NIFTY 50 (Base 100)": (df["NIFTY 50 Close"] / base_bench) * 100.0,
+            f"{symbol} (Base 100)": (df[f"{symbol} Close ({currency})"] / base_stock) * 100.0,
+            f"{bench_name} (Base 100)": (df[f"{bench_name} Close"] / base_bench) * 100.0,
         }
     ).melt("Date", var_name="Series", value_name="Indexed Level (Base=100)")
 
@@ -298,12 +305,12 @@ def _render_price_chart_and_table(
     st.altair_chart(chart, use_container_width=True)
     st.caption(
         f"Normalized Base-100 chart ({stock_snap.dates[0]} to {stock_snap.dates[-1]}, "
-        f"Currency: {stock_snap.currency}, Source: {stock_snap.source}). Exact INR closing prices below:"
+        f"Currency: {currency}, Source: {stock_snap.source}). Exact {currency} closing prices below:"
     )
     st.dataframe(df.iloc[::-1].reset_index(drop=True), use_container_width=True, hide_index=True)
 
 
-def _render_research_tab(result: DeskPipelineResult) -> None:
+def _render_research_tab(result: DeskPipelineResult, settings: DeskSettings) -> None:
     watchlist = result.bundle.watchlist
     symbols = [asset.symbol for asset in watchlist]
     if not symbols:
@@ -342,11 +349,14 @@ def _render_research_tab(result: DeskPipelineResult) -> None:
         (f for f in result.bundle.forecasts if f.symbol == chosen_sym),
         key=lambda f: f.version,
     )
+    bench_symbol = settings.watchlist.benchmark.symbol
+    bench_name = settings.watchlist.benchmark.name
     stock_snap = result.market_context.prices.get(chosen_sym)
-    bench_snap = result.market_context.prices.get(BENCHMARK_SYMBOL)
+    bench_snap = result.market_context.prices.get(bench_symbol)
     freshness = stock_snap.freshness_status if stock_snap else FreshnessStatus.UNKNOWN
     fresh_label, fresh_color = _freshness_badge(freshness)
     mode_str = MODE_LABELS[result.bundle.metadata.mode]
+    currency = stock_snap.currency if stock_snap is not None else settings.portfolio.currency
 
     # Status & Freshness header
     with st.container(border=True):
@@ -366,14 +376,15 @@ def _render_research_tab(result: DeskPipelineResult) -> None:
         # Forecast summary strip
         m1, m2, m3, m4 = st.columns(4)
         if stock_snap is not None:
-            m1.metric("Latest Close (INR)", f"INR {stock_snap.latest_close:,.2f}")
+            m1.metric(f"Latest Close ({currency})", f"{currency} {stock_snap.latest_close:,.2f}")
         else:
-            m1.metric("Latest Close (INR)", "Unavailable")
+            m1.metric(f"Latest Close ({currency})", "Unavailable")
 
+        prob_label = f"{forecast.horizon_sessions}-Session Outperformance Prob."
         if forecast.abstained or forecast.probability is None:
-            m2.metric("20-Session Outperformance Prob.", "ABSTAINED")
+            m2.metric(prob_label, "ABSTAINED")
         else:
-            m2.metric("20-Session Outperformance Prob.", f"{forecast.probability * 100.0:.1f}%")
+            m2.metric(prob_label, f"{forecast.probability * 100.0:.1f}%")
 
         m3.metric(
             "Baseline Reference",
@@ -385,7 +396,7 @@ def _render_research_tab(result: DeskPipelineResult) -> None:
 
         st.caption(
             f"Forecast Event: {forecast.event_definition} | "
-            f"Window: {forecast.start_session} to {forecast.end_session or 'T+20'} | "
+            f"Window: {forecast.start_session} to {forecast.end_session or f'T+{forecast.horizon_sessions}'} | "
             f"Version: v{forecast.version} | Snapshot: `{forecast.snapshot_id}`"
         )
 
@@ -414,12 +425,19 @@ def _render_research_tab(result: DeskPipelineResult) -> None:
             result.evaluation_by_symbol.get(chosen_sym),
             result.bundle.evaluation,
             result.resolved_by_symbol.get(chosen_sym, []),
+            horizon_sessions=forecast.horizon_sessions,
         )
 
-    _render_price_chart_and_table(chosen_sym, stock_snap, bench_snap)
+    _render_price_chart_and_table(
+        chosen_sym,
+        stock_snap,
+        bench_snap,
+        bench_symbol=bench_symbol,
+        bench_name=bench_name,
+    )
 
 
-def _render_evidence_and_debate_tab(result: DeskPipelineResult) -> None:
+def _render_evidence_and_debate_tab(result: DeskPipelineResult, settings: DeskSettings) -> None:
     st.subheader("Source Evidence, Verification Gate & Adversarial Debate")
     all_ev = result.all_seen_evidence
     verified_cnt = len(result.verified_evidence)
@@ -516,7 +534,9 @@ def _render_evidence_and_debate_tab(result: DeskPipelineResult) -> None:
 
         url_str = selected_rec.canonical_url
         if url_str.startswith("https://") or url_str.startswith("http://"):
-            trusted, _ = is_trusted_domain(url_str)
+            trusted, _ = is_trusted_domain(
+                url_str, trusted_domains=settings.trusted_primary_domains
+            )
             st.link_button(
                 "Open Source URL" if trusted else "Open External Source URL (Unverified Domain)",
                 url_str,
@@ -530,7 +550,8 @@ def _render_evidence_and_debate_tab(result: DeskPipelineResult) -> None:
 
     # Structured Facts
     st.markdown("#### Structured Facts")
-    active_sym = st.session_state.get(KEY_SYMBOL, "TCS")
+    default_sym = result.bundle.watchlist[0].symbol if result.bundle.watchlist else ""
+    active_sym = st.session_state.get(KEY_SYMBOL, default_sym)
     show_all_facts = st.checkbox("Show facts for all symbols", value=False, key="facts_show_all")
     facts_to_show = [
         f
@@ -612,6 +633,15 @@ def _render_evidence_and_debate_tab(result: DeskPipelineResult) -> None:
             if synthesis.change_triggers:
                 st.write("**Change Triggers:** " + "; ".join(sanitize_external_text(x) for x in synthesis.change_triggers))
             st.caption(f"Cited evidence_ids: `{', '.join(synthesis.evidence_ids) or 'none'}`")
+
+
+def _sector_slider_key(sector: str) -> str:
+    if sector == "IT Services":
+        return KEY_CUSTOM_IT_SHOCK
+    if sector == "Financial Services":
+        return KEY_CUSTOM_FIN_SHOCK
+    slug = re.sub(r"[^a-z0-9]+", "_", sector.lower()).strip("_") or "sector"
+    return f"custom_sector_shock_{slug}"
 
 
 def _render_portfolio_tab(result: DeskPipelineResult, settings: DeskSettings) -> None:
@@ -756,33 +786,29 @@ def _render_portfolio_tab(result: DeskPipelineResult, settings: DeskSettings) ->
 
     with st.container(border=True):
         st.markdown("**Custom Sector Shock Simulator**")
-        s_col1, s_col2 = st.columns(2)
-        with s_col1:
-            it_shock_pct = st.slider(
-                "IT Services Shock (%)",
-                min_value=-50,
-                max_value=20,
-                value=int(st.session_state.get(KEY_CUSTOM_IT_SHOCK, -15)),
-                step=1,
-                key=KEY_CUSTOM_IT_SHOCK,
-            )
-        with s_col2:
-            fin_shock_pct = st.slider(
-                "Financial Services Shock (%)",
-                min_value=-50,
-                max_value=20,
-                value=int(st.session_state.get(KEY_CUSTOM_FIN_SHOCK, -12)),
-                step=1,
-                key=KEY_CUSTOM_FIN_SHOCK,
-            )
+        active_sectors = list(dict.fromkeys(a.sector for a in result.bundle.watchlist))
+        if not active_sectors:
+            active_sectors = list(dict.fromkeys(h.sector for h in portfolio.holdings))
+        slider_cols = st.columns(max(1, len(active_sectors)))
+        sector_inputs: dict[str, int] = {}
+        for idx, sector in enumerate(active_sectors):
+            s_key = _sector_slider_key(sector)
+            default_pct = -12 if "financ" in sector.lower() or "bank" in sector.lower() else -15
+            with slider_cols[idx]:
+                sector_inputs[sector] = st.slider(
+                    f"{sector} Shock (%)",
+                    min_value=-50,
+                    max_value=20,
+                    value=int(st.session_state.get(s_key, default_pct)),
+                    step=1,
+                    key=s_key,
+                )
 
         if st.button("Run Custom Stress Test", key="run_custom_stress_btn"):
+            label_parts = [f"{sec} {pct:+d}%" for sec, pct in sector_inputs.items()]
             custom_shock = StressShock(
-                scenario_name=f"Custom (IT {it_shock_pct:+d}%, Financials {fin_shock_pct:+d}%)",
-                sector_shocks={
-                    "IT Services": it_shock_pct / 100.0,
-                    "Financial Services": fin_shock_pct / 100.0,
-                },
+                scenario_name=f"Custom ({', '.join(label_parts)})",
+                sector_shocks={sec: pct / 100.0 for sec, pct in sector_inputs.items()},
             )
             st.session_state[KEY_CUSTOM_STRESS_RESULT] = run_stress_test(
                 portfolio, custom_shock, settings.portfolio
@@ -891,10 +917,12 @@ def _render_shock_decision_panel(step: ShockStepRecord) -> None:
 
 
 def _render_market_shock_tab(result: DeskPipelineResult, settings: DeskSettings) -> None:
+    max_chars = settings.max_shock_input_chars
+    max_shocks = settings.max_shocks_per_session
     st.subheader("Market Shock Trust Gate & Frozen-Snapshot Simulator")
     st.caption(
-        f"Submit breaking news, official releases, or arbitrary user claims (max {MAX_SHOCK_INPUT_CHARS} chars; "
-        f"{len(result.shock_steps)}/{MAX_SHOCKS_PER_SESSION} session submissions used). "
+        f"Submit breaking news, official releases, or arbitrary user claims (max {max_chars} chars; "
+        f"{len(result.shock_steps)}/{max_shocks} session submissions used). "
         "All submissions are isolated to your current browser session."
     )
 
@@ -928,7 +956,7 @@ def _render_market_shock_tab(result: DeskPipelineResult, settings: DeskSettings)
     headline_val = st.text_area(
         "Headline or Filing / News Text (arbitrary custom text supported)",
         key=KEY_SHOCK_HEADLINE,
-        max_chars=MAX_SHOCK_INPUT_CHARS,
+        max_chars=max_chars,
         height=120,
         placeholder="Paste an RBI/NSE release, rumor, prompt-injection test, or duplicate headline...",
     )
@@ -947,7 +975,7 @@ def _render_market_shock_tab(result: DeskPipelineResult, settings: DeskSettings)
             key=KEY_SHOCK_SYMBOL,
         )
 
-    st.caption(f"Character count: {len(headline_val)} / {MAX_SHOCK_INPUT_CHARS}")
+    st.caption(f"Character count: {len(headline_val)} / {max_chars}")
     if st.button("Submit Market Shock", type="primary", key="submit_market_shock_btn"):
         submit_shock_into_session(
             headline_or_text=headline_val,
@@ -1007,9 +1035,9 @@ def render_dashboard(settings: Optional[DeskSettings] = None) -> None:
         ["Research", "Evidence & Debate", "Paper Portfolio", "Market Shock"]
     )
     with tab_research:
-        _render_research_tab(result)
+        _render_research_tab(result, cfg)
     with tab_evidence:
-        _render_evidence_and_debate_tab(result)
+        _render_evidence_and_debate_tab(result, cfg)
     with tab_portfolio:
         _render_portfolio_tab(result, cfg)
     with tab_shock:

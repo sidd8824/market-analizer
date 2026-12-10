@@ -84,11 +84,14 @@ def score_forecasts(
         )
 
     scored_sorted = sorted(scored, key=lambda r: (r.start_session, r.end_session))
+    eval_min_date = min(item.start_session for item in scored_sorted)
+    eval_max_date = max(item.end_session for item in scored_sorted)
+    eval_date_range = f"{eval_min_date.isoformat()} to {eval_max_date.isoformat()}"
     y_true = [int(item.outcome) for item in scored_sorted if item.outcome is not None]
     y_prob = [float(item.probability) for item in scored_sorted if item.probability is not None]
     ref_50_prob = [0.5] * sample_size
 
-    # Use stored past-only baseline_probability when present; otherwise expanding past-only rate.
+    # Use stored past-only baseline_probability when present; otherwise symbol-scoped expanding rate.
     base_probs: list[float] = []
     prior_resolved: list[ResolvedForecast] = []
     for item in scored_sorted:
@@ -98,7 +101,9 @@ def score_forecasts(
             strictly_prior = [
                 p.outcome
                 for p in prior_resolved
-                if p.end_session <= item.start_session and p.outcome is not None
+                if p.symbol == item.symbol
+                and p.end_session <= item.start_session
+                and p.outcome is not None
             ]
             if strictly_prior:
                 base_probs.append((sum(strictly_prior) + 1.0) / (len(strictly_prior) + 2.0))
@@ -117,7 +122,7 @@ def score_forecasts(
         sample_size=sample_size,
         unresolved_count=unresolved_count,
         abstained_count=abstained_count,
-        date_range=date_range,
+        date_range=eval_date_range,
         evaluation_status=EvaluationStatus.EVALUATED,
         notes=(
             f"Evaluated {sample_size} non-overlapping resolved forecasts "
@@ -262,7 +267,7 @@ def evaluate_walk_forward(
             )
             continue
 
-        outcome: int = 1 if excess_ret > 0.0 else 0
+        outcome: int = 1 if excess_ret > 1e-12 else 0
         brier = (prob - outcome) ** 2
         resolved_list.append(
             ResolvedForecast(
@@ -282,7 +287,7 @@ def evaluate_walk_forward(
                 resolved=True,
                 brier_score=round(brier, 6),
                 resolution_status="resolved",
-                resolution_note="Tie resolves to 0." if abs(excess_ret) <= 1e-12 else None,
+                resolution_note="Tie resolves to 0." if excess_ret <= 1e-12 else None,
             )
         )
 

@@ -18,17 +18,17 @@ from signal_desk.adapters.filings import (
     safe_allowlisted_get,
     sanitize_extracted_text,
 )
-from signal_desk.config import DeskSettings, get_settings
+from signal_desk.config import DEFAULT_MACRO_DOMAINS, DeskSettings, get_settings
+from signal_desk.ingestion.verifier import classify_evidence_freshness
 from signal_desk.models import (
     EvidenceLocator,
     EvidenceRecord,
     FactItem,
-    FreshnessStatus,
     SourceType,
     VerificationStatus,
 )
 
-RBI_ALLOWLIST: tuple[str, ...] = ("rbi.org.in",)
+RBI_ALLOWLIST: tuple[str, ...] = DEFAULT_MACRO_DOMAINS
 _PR_REF_RE = re.compile(r"Press Release:\s*([0-9]{4}-[0-9]{4}/[0-9]+)", re.IGNORECASE)
 _DATE_RE = re.compile(r"Date\s*:\s*([A-Za-z]{3}\s+\d{1,2},\s+\d{4})")
 
@@ -76,15 +76,21 @@ def fetch_rbi_press_release(
     settings: Optional[DeskSettings] = None,
     timeout_s: Optional[float] = None,
     client: Optional[httpx.Client] = None,
+    allowlist: Optional[tuple[str, ...]] = None,
+    now: Optional[datetime] = None,
+    stale_after_hours: Optional[float] = None,
 ) -> EvidenceRecord:
-    """Fetch and parse an RBI press release strictly from allowlisted rbi.org.in."""
-    if not is_allowlisted_url(url, RBI_ALLOWLIST):
+    """Fetch and parse an RBI press release strictly from allowlisted macro domains."""
+    cfg = settings or get_settings()
+    effective_allowlist = allowlist if allowlist is not None else cfg.macro_domains
+    if not is_allowlisted_url(url, effective_allowlist):
         raise UntrustedSourceError(
-            f"RBI macro adapter only allows HTTPS URLs on rbi.org.in; got: {url}"
+            f"RBI macro adapter only allows HTTPS URLs on {effective_allowlist}; got: {url}"
         )
 
-    cfg = settings or get_settings()
     effective_timeout = timeout_s if timeout_s is not None else cfg.http_timeout_s
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
+    ref_now = now or datetime.now(timezone.utc)
     headers = {"User-Agent": f"Mozilla/5.0 ({cfg.user_agent})"}
 
     owns_client = client is None
@@ -92,7 +98,7 @@ def fetch_rbi_press_release(
     try:
         resp = safe_allowlisted_get(
             url,
-            allowlist=RBI_ALLOWLIST,
+            allowlist=effective_allowlist,
             headers=headers,
             timeout_s=effective_timeout,
             client=http_client,
@@ -121,6 +127,11 @@ def fetch_rbi_press_release(
         ev_id = f"ev-live-rbi-{prid}" if prid else f"ev-live-rbi-{digest}"
 
         excerpt = raw_text[:1200]
+        freshness = classify_evidence_freshness(
+            published_at,
+            now=ref_now,
+            stale_after_hours=effective_stale,
+        )
         return EvidenceRecord(
             evidence_id=ev_id,
             publisher="Reserve Bank of India",
@@ -129,7 +140,7 @@ def fetch_rbi_press_release(
             scope="MACRO_IN",
             canonical_url=final_url,
             published_at=published_at,
-            retrieved_at=datetime.now(timezone.utc),
+            retrieved_at=ref_now,
             locator=EvidenceLocator(
                 page=1,
                 section="RBI Press Release",
@@ -138,7 +149,7 @@ def fetch_rbi_press_release(
             title=title[:200],
             excerpt=excerpt,
             verification_status=VerificationStatus.VERIFIED,
-            freshness_status=FreshnessStatus.FRESH,
+            freshness_status=freshness,
             reason_codes=["OFFICIAL_DOMAIN_RBI", "PRIMARY_MACRO_RELEASE"],
             is_synthetic=False,
         )

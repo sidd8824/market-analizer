@@ -22,12 +22,8 @@ from signal_desk.adapters.prices import (
     fetch_live_prices,
     load_fixture_prices,
 )
-from signal_desk.config import DeskSettings, get_settings
+from signal_desk.config import DEFAULT_LIVE_RBI_URLS, DeskSettings, get_settings
 from signal_desk.models import DeskModel, EvidenceRecord, FactItem, FreshnessStatus, RunMode
-
-DEFAULT_LIVE_RBI_URLS: tuple[str, ...] = (
-    "https://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116",
-)
 
 
 class LiveModeFetchError(RuntimeError):
@@ -79,6 +75,32 @@ def _collect_freshness_warnings(
     return warnings
 
 
+def _collect_watchlist_fixture_warnings(
+    cfg: DeskSettings,
+    prices: dict[str, PriceSnapshot],
+    replay_metadata: Optional[dict[str, Any]],
+) -> list[str]:
+    warnings: list[str] = []
+    for asset in cfg.watchlist.all_assets:
+        if asset.symbol not in prices:
+            warnings.append(
+                f"Watchlist asset '{asset.symbol}' is missing from offline fixture prices.json; "
+                "downstream forecast will abstain unless matching fixture_dir or LIVE mode is used."
+            )
+    if replay_metadata is not None:
+        meta_syms = replay_metadata.get("watchlist_symbols")
+        if isinstance(meta_syms, list) and set(meta_syms) != set(cfg.watchlist.symbols):
+            warnings.append(
+                f"Replay metadata watchlist {meta_syms} differs from configured watchlist {cfg.watchlist.symbols}."
+            )
+        meta_bench = replay_metadata.get("benchmark")
+        if meta_bench and meta_bench != cfg.watchlist.benchmark.symbol:
+            warnings.append(
+                f"Replay metadata benchmark {meta_bench!r} differs from configured benchmark {cfg.watchlist.benchmark.symbol!r}."
+            )
+    return warnings
+
+
 def _load_offline_fixture_context(
     cfg: DeskSettings,
     *,
@@ -87,7 +109,12 @@ def _load_offline_fixture_context(
     stale_after_hours: float,
     replay_metadata: Optional[dict[str, Any]] = None,
 ) -> MarketContext:
-    prices = load_fixture_prices(cfg, now=now, stale_after_hours=stale_after_hours)
+    prices = load_fixture_prices(
+        cfg,
+        now=now,
+        stale_after_hours=stale_after_hours,
+        delayed_after_minutes=cfg.delayed_after_minutes,
+    )
     filing_ev, filing_facts = load_fixture_filings(cfg)
     macro_ev, macro_facts = load_fixture_macro(cfg)
     news_ev = load_fixture_news(cfg)
@@ -104,7 +131,8 @@ def _load_offline_fixture_context(
                 f"Replay snapshot_id mismatch: expected {expected_snap!r}, got {snapshot_id!r}"
             )
 
-    warnings = _collect_freshness_warnings(prices, all_evidences)
+    warnings = _collect_watchlist_fixture_warnings(cfg, prices, replay_metadata)
+    warnings.extend(_collect_freshness_warnings(prices, all_evidences))
     as_of = max((s.quote_timestamp for s in prices.values()), default=datetime.now(timezone.utc))
 
     return MarketContext(
@@ -114,7 +142,7 @@ def _load_offline_fixture_context(
         prices=prices,
         evidences=all_evidences,
         facts=all_facts,
-        warnings=warnings,
+        warnings=list(dict.fromkeys(warnings)),
         replay_metadata=replay_metadata,
     )
 
@@ -125,7 +153,7 @@ def load_market_context(
     *,
     cache: Optional[SnapshotCache] = None,
     now: Optional[datetime] = None,
-    stale_after_hours: float = 72.0,
+    stale_after_hours: Optional[float] = None,
     rbi_urls: Optional[list[str]] = None,
     live_price_client: Optional[httpx.Client] = None,
     live_filing_client: Optional[httpx.Client] = None,
@@ -134,13 +162,14 @@ def load_market_context(
     """Load MarketContext under strict RunMode isolation (LIVE never mixes with FIXTURE)."""
     cfg = settings or get_settings()
     effective_mode = mode or cfg.mode
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
 
     if effective_mode == RunMode.FIXTURE:
         return _load_offline_fixture_context(
             cfg,
             effective_mode=RunMode.FIXTURE,
             now=now,
-            stale_after_hours=stale_after_hours,
+            stale_after_hours=effective_stale,
         )
 
     if effective_mode == RunMode.REPLAY:
@@ -149,7 +178,7 @@ def load_market_context(
             cfg,
             effective_mode=RunMode.REPLAY,
             now=now,
-            stale_after_hours=stale_after_hours,
+            stale_after_hours=effective_stale,
             replay_metadata=replay_meta,
         )
 
@@ -167,7 +196,8 @@ def load_market_context(
             client=live_price_client,
             use_yfinance_fallback=(live_price_client is None),
             now=fetch_now,
-            stale_after_hours=stale_after_hours,
+            stale_after_hours=effective_stale,
+            delayed_after_minutes=cfg.delayed_after_minutes,
         )
     except PriceFetchError as exc:
         raise LiveModeFetchError(
@@ -184,17 +214,22 @@ def load_market_context(
                 settings=cfg,
                 max_items=3,
                 client=live_filing_client,
+                now=fetch_now,
+                stale_after_hours=effective_stale,
             )
             live_evidences.extend(anns)
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"Live NSE announcements unavailable for {asset.symbol}: {exc}")
 
-    for url in (rbi_urls if rbi_urls is not None else list(DEFAULT_LIVE_RBI_URLS)):
+    target_rbi_urls = rbi_urls if rbi_urls is not None else list(cfg.live_rbi_urls)
+    for url in target_rbi_urls:
         try:
             rbi_rec = fetch_rbi_press_release(
                 url,
                 settings=cfg,
                 client=live_macro_client,
+                now=fetch_now,
+                stale_after_hours=effective_stale,
             )
             live_evidences.append(rbi_rec)
         except Exception as exc:  # noqa: BLE001

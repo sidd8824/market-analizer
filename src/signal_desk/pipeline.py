@@ -19,11 +19,11 @@ from signal_desk.adapters import (
     load_market_context,
 )
 from signal_desk.agents import DebateResult, DeskLLMClient, run_debate_for_symbol
-from signal_desk.config import BENCHMARK_SYMBOL, DeskSettings, get_settings
+from signal_desk.config import DeskSettings, get_settings
 from signal_desk.explain import build_beginner_explanation
 from signal_desk.forecast import (
     PriorAnalysisState,
-    apply_market_shock_with_artifacts,
+    apply_market_shock_with_debate,
     evaluate_walk_forward,
     score_forecasts,
 )
@@ -38,12 +38,15 @@ from signal_desk.models import (
     FreshnessStatus,
     JudgeSynthesis,
     MarketShockInput,
+    PortfolioConfig,
     PortfolioState,
     ResolvedForecast,
     RunMetadata,
     RunMode,
     ShockClassification,
     ShockComparison,
+    SourceType,
+    StressTestResult,
 )
 from signal_desk.portfolio import (
     propose_weights_from_forecasts,
@@ -137,19 +140,60 @@ def _accepted_weights_from_portfolio(
     return weights
 
 
+def _build_explanations_for_watchlist(
+    watchlist: list[AssetSpec],
+    forecasts: list[ForecastRecord],
+    syntheses: list[JudgeSynthesis],
+    portfolio: Optional[PortfolioState],
+    stress_tests: list[StressTestResult],
+    portfolio_config: PortfolioConfig,
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    explanations_en: dict[str, dict[str, str]] = {}
+    explanations_hi: dict[str, dict[str, str]] = {}
+    for asset in watchlist:
+        sym_upper = asset.symbol.upper()
+        fc = max(
+            (f for f in forecasts if f.symbol.upper() == sym_upper),
+            key=lambda f: f.version,
+        )
+        syn = next(
+            s for s in reversed(syntheses) if (s.symbol or "").upper() == sym_upper
+        )
+        explanations_en[asset.symbol] = build_beginner_explanation(
+            asset=asset,
+            synthesis=syn,
+            forecast=fc,
+            portfolio=portfolio,
+            stress_results=stress_tests,
+            language="en",
+            portfolio_config=portfolio_config,
+        )
+        explanations_hi[asset.symbol] = build_beginner_explanation(
+            asset=asset,
+            synthesis=syn,
+            forecast=fc,
+            portfolio=portfolio,
+            stress_results=stress_tests,
+            language="hi",
+            portfolio_config=portfolio_config,
+        )
+    return explanations_en, explanations_hi
+
+
 def run_desk_pipeline(
     settings: Optional[DeskSettings] = None,
     *,
     mode: Optional[RunMode] = None,
     cache: Optional[SnapshotCache] = None,
     now: Optional[datetime] = None,
-    stale_after_hours: float = 72.0,
+    stale_after_hours: Optional[float] = None,
     llm_client: Optional[DeskLLMClient] = None,
     progress_callback: Optional[Callable[[str, float], None]] = None,
     prior_portfolio: Optional[PortfolioState] = None,
     analysis_id: Optional[str] = None,
     persist_run: bool = False,
-    min_eval_sample_size: int = 3,
+    min_eval_sample_size: Optional[int] = None,
+    min_train_obs: Optional[int] = None,
     live_price_client: Optional[httpx.Client] = None,
     live_filing_client: Optional[httpx.Client] = None,
     live_macro_client: Optional[httpx.Client] = None,
@@ -159,6 +203,12 @@ def run_desk_pipeline(
     base_cfg = settings or get_settings()
     effective_mode = mode or base_cfg.mode
     cfg = base_cfg.model_copy(update={"mode": effective_mode})
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
+    effective_min_eval = (
+        min_eval_sample_size if min_eval_sample_size is not None else cfg.min_eval_sample_size
+    )
+    effective_min_train = min_train_obs if min_train_obs is not None else cfg.min_train_obs
+    bench_symbol = cfg.watchlist.benchmark.symbol
 
     _emit_progress(progress_callback, "Loading market prices, filings, macro, and news...", 0.10)
     market_ctx = load_market_context(
@@ -166,7 +216,8 @@ def run_desk_pipeline(
         mode=effective_mode,
         cache=cache,
         now=now,
-        stale_after_hours=stale_after_hours,
+        stale_after_hours=effective_stale,
+        rbi_urls=list(cfg.live_rbi_urls),
         live_price_client=live_price_client,
         live_filing_client=live_filing_client,
         live_macro_client=live_macro_client,
@@ -181,7 +232,10 @@ def run_desk_pipeline(
         run_id = f"analysis-{effective_mode.value}-{stamp}"
 
     _emit_progress(progress_callback, "Running ingestion trust gate & deduplication...", 0.25)
-    verified, pending, quarantined = ingest_and_verify(market_ctx.evidences)
+    verified, pending, quarantined = ingest_and_verify(
+        market_ctx.evidences,
+        trusted_domains=cfg.trusted_primary_domains,
+    )
     all_seen = [*verified, *pending, *quarantined]
     accepted_ids = [rec.evidence_id for rec in verified]
 
@@ -224,12 +278,14 @@ def run_desk_pipeline(
     evaluation_by_symbol: dict[str, EvaluationSummary] = {}
     all_resolved: list[ResolvedForecast] = []
 
-    bench_snap = market_ctx.prices.get(BENCHMARK_SYMBOL)
+    bench_snap = market_ctx.prices.get(bench_symbol)
     for asset in equities:
         stock_snap = market_ctx.prices.get(asset.symbol)
         if stock_snap is None or bench_snap is None:
             resolved_by_symbol[asset.symbol] = []
-            evaluation_by_symbol[asset.symbol] = score_forecasts([], min_sample_size=min_eval_sample_size)
+            evaluation_by_symbol[asset.symbol] = score_forecasts(
+                [], min_sample_size=effective_min_eval
+            )
             continue
         dates, stock_closes, bench_closes = _align_symbol_and_benchmark(stock_snap, bench_snap)
         sym_resolved, sym_eval = evaluate_walk_forward(
@@ -238,17 +294,21 @@ def run_desk_pipeline(
             stock_closes=stock_closes,
             bench_closes=bench_closes,
             horizon=cfg.horizon_sessions,
-            min_train_obs=40,
-            benchmark=BENCHMARK_SYMBOL,
-            min_sample_size=min_eval_sample_size,
+            min_train_obs=effective_min_train,
+            benchmark=bench_symbol,
+            min_sample_size=effective_min_eval,
         )
         resolved_by_symbol[asset.symbol] = sym_resolved
         evaluation_by_symbol[asset.symbol] = sym_eval
         all_resolved.extend(sym_resolved)
 
-    overall_eval = score_forecasts(all_resolved, min_sample_size=min_eval_sample_size)
+    overall_eval = score_forecasts(all_resolved, min_sample_size=effective_min_eval)
 
-    _emit_progress(progress_callback, "Simulating INR paper portfolio and stress scenarios...", 0.85)
+    _emit_progress(
+        progress_callback,
+        f"Simulating {cfg.portfolio.currency} paper portfolio and stress scenarios...",
+        0.85,
+    )
     proposed_weights = propose_weights_from_forecasts(forecasts, cfg.portfolio)
     quotes = _build_quotes_map(equities, market_ctx.prices)
     assets_map = {asset.symbol: asset for asset in equities}
@@ -260,29 +320,22 @@ def run_desk_pipeline(
         prior_state=prior_portfolio,
         as_of=market_ctx.as_of,
     )
-    stress_tests = run_default_stress_suite(portfolio, cfg.portfolio)
+    watchlist_sectors = list(dict.fromkeys(asset.sector for asset in equities))
+    stress_tests = run_default_stress_suite(
+        portfolio,
+        cfg.portfolio,
+        watchlist_sectors=watchlist_sectors,
+    )
 
     _emit_progress(progress_callback, "Generating English and Hindi beginner explanations...", 0.95)
-    explanations_en: dict[str, dict[str, str]] = {}
-    explanations_hi: dict[str, dict[str, str]] = {}
-    for asset in equities:
-        debate_res = debates_by_symbol[asset.symbol]
-        explanations_en[asset.symbol] = build_beginner_explanation(
-            asset=asset,
-            synthesis=debate_res.synthesis,
-            forecast=debate_res.forecast,
-            portfolio=portfolio,
-            stress_results=stress_tests,
-            language="en",
-        )
-        explanations_hi[asset.symbol] = build_beginner_explanation(
-            asset=asset,
-            synthesis=debate_res.synthesis,
-            forecast=debate_res.forecast,
-            portfolio=portfolio,
-            stress_results=stress_tests,
-            language="hi",
-        )
+    explanations_en, explanations_hi = _build_explanations_for_watchlist(
+        equities,
+        forecasts,
+        syntheses,
+        portfolio,
+        stress_tests,
+        cfg.portfolio,
+    )
 
     latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
     metadata = RunMetadata(
@@ -342,11 +395,39 @@ def _resolve_target_symbol(
     target_symbol: Optional[str],
 ) -> str:
     tracked = [asset.symbol for asset in result.bundle.watchlist]
-    if shock_input.symbol and shock_input.symbol.upper() in tracked:
-        return shock_input.symbol.upper()
-    if target_symbol and target_symbol.upper() in tracked:
-        return target_symbol.upper()
-    return tracked[0] if tracked else "TCS"
+    tracked_map = {sym.upper(): sym for sym in tracked}
+    if shock_input.symbol:
+        key = shock_input.symbol.strip().upper()
+        if key in tracked_map:
+            return tracked_map[key]
+        raise ValueError(f"Unknown watchlist symbol '{shock_input.symbol}'. Tracked symbols: {tracked}")
+    if target_symbol:
+        key = target_symbol.strip().upper()
+        if key in tracked_map:
+            return tracked_map[key]
+    if tracked:
+        return tracked[0]
+    raise ValueError("Watchlist contains no equity symbols.")
+
+
+def _replace_symbol_debate_artifacts(
+    symbol: str,
+    debate_res: DebateResult,
+    *,
+    debates_by_symbol: dict[str, DebateResult],
+    forecasts: list[ForecastRecord],
+    syntheses: list[JudgeSynthesis],
+    briefs: list[Any],
+    rebuttals: list[Any],
+) -> tuple[list[ForecastRecord], list[JudgeSynthesis], list[Any], list[Any]]:
+    sym_upper = symbol.upper()
+    debates_by_symbol[symbol] = debate_res
+    new_forecasts = [f for f in forecasts if f.symbol.upper() != sym_upper] + [debate_res.forecast]
+    new_syntheses = [s for s in syntheses if (s.symbol or "").upper() != sym_upper] + [debate_res.synthesis]
+    new_briefs = [b for b in briefs if (b.symbol or "").upper() != sym_upper] + list(debate_res.briefs)
+    # Rebuild bundle.rebuttals from debates_by_symbol in watchlist/dict order
+    new_rebuttals = [reb for res in debates_by_symbol.values() for reb in res.rebuttals]
+    return new_forecasts, new_syntheses, new_briefs, new_rebuttals
 
 
 def run_market_shock_step(
@@ -358,32 +439,34 @@ def run_market_shock_step(
     llm_client: Optional[DeskLLMClient] = None,
 ) -> tuple[DeskPipelineResult, ShockStepRecord]:
     """Evaluate a Market Shock in isolation on a frozen snapshot and return updated session state."""
-    if len(result.shock_steps) >= MAX_SHOCKS_PER_SESSION:
-        raise ValueError(
-            f"Session shock limit reached ({MAX_SHOCKS_PER_SESSION} submissions per session)."
-        )
-    if len(shock_input.headline_or_text) > MAX_SHOCK_INPUT_CHARS:
-        raise ValueError(
-            f"Input exceeds maximum length ({MAX_SHOCK_INPUT_CHARS} characters)."
-        )
-
     base_cfg = settings or get_settings()
     cfg = base_cfg.model_copy(update={"mode": result.bundle.metadata.mode})
+    max_shocks = cfg.max_shocks_per_session
+    max_chars = cfg.max_shock_input_chars
+
+    if len(result.shock_steps) >= max_shocks:
+        raise ValueError(
+            f"Session shock limit reached ({max_shocks} submissions per session)."
+        )
+    if len(shock_input.headline_or_text) > max_chars:
+        raise ValueError(
+            f"Input exceeds maximum length ({max_chars} characters)."
+        )
 
     resolved_symbol = _resolve_target_symbol(result, shock_input, target_symbol)
     asset = next(
-        (a for a in result.bundle.watchlist if a.symbol.upper() == resolved_symbol),
+        (a for a in result.bundle.watchlist if a.symbol.upper() == resolved_symbol.upper()),
         cfg.watchlist.get_asset(resolved_symbol),
     )
     if asset is None:
         raise ValueError(f"Unknown watchlist symbol '{resolved_symbol}'")
 
     prior_forecast = max(
-        (f for f in result.bundle.forecasts if f.symbol.upper() == resolved_symbol),
+        (f for f in result.bundle.forecasts if f.symbol.upper() == resolved_symbol.upper()),
         key=lambda f: f.version,
     )
     prior_synthesis = next(
-        s for s in reversed(result.bundle.syntheses) if (s.symbol or "").upper() == resolved_symbol
+        s for s in reversed(result.bundle.syntheses) if (s.symbol or "").upper() == resolved_symbol.upper()
     )
     before_weights = _accepted_weights_from_portfolio(result.bundle.watchlist, result.bundle.portfolio)
     before_nav = result.bundle.portfolio.nav if result.bundle.portfolio is not None else cfg.portfolio.starting_cash
@@ -396,7 +479,7 @@ def run_market_shock_step(
         asset=asset,
     )
 
-    comparison, after_forecast, after_synthesis, candidate_record = apply_market_shock_with_artifacts(
+    comparison, debate_res, candidate_record = apply_market_shock_with_debate(
         shock_input=shock_input,
         symbol=resolved_symbol,
         prior_bundle_state=prior_state,
@@ -420,8 +503,8 @@ def run_market_shock_step(
             all_seen.append(candidate_record)
             bundle_evidence.append(candidate_record)
         if comparison.classification == ShockClassification.VERIFIED_ACCEPTED:
-            if all(r.evidence_id != candidate_record.evidence_id for r in verified):
-                verified.append(candidate_record)
+            verified = [r for r in verified if r.evidence_id != candidate_record.evidence_id]
+            verified.insert(0, candidate_record)
         elif comparison.classification == ShockClassification.QUARANTINED:
             if all(r.evidence_id != candidate_record.evidence_id for r in quarantined):
                 quarantined.append(candidate_record)
@@ -429,8 +512,11 @@ def run_market_shock_step(
             if all(r.evidence_id != candidate_record.evidence_id for r in pending):
                 pending.append(candidate_record)
 
+    debates_by_symbol = dict(result.debates_by_symbol)
     forecasts = list(result.bundle.forecasts)
     syntheses = list(result.bundle.syntheses)
+    briefs = list(result.bundle.briefs)
+    rebuttals = list(result.bundle.rebuttals)
     explanations_en = dict(result.explanations_en)
     explanations_hi = dict(result.explanations_hi)
     proposed_weights = dict(result.proposed_weights)
@@ -438,11 +524,56 @@ def run_market_shock_step(
     stress_tests = list(result.bundle.stress_tests)
     accepted_ids = list(result.bundle.metadata.accepted_evidence_ids)
 
-    if comparison.classification == ShockClassification.VERIFIED_ACCEPTED and after_forecast and after_synthesis:
-        forecasts = [f for f in forecasts if f.symbol.upper() != resolved_symbol] + [after_forecast]
-        syntheses = [s for s in syntheses if (s.symbol or "").upper() != resolved_symbol] + [after_synthesis]
+    if comparison.classification == ShockClassification.VERIFIED_ACCEPTED and debate_res is not None:
+        forecasts, syntheses, briefs, rebuttals = _replace_symbol_debate_artifacts(
+            resolved_symbol,
+            debate_res,
+            debates_by_symbol=debates_by_symbol,
+            forecasts=forecasts,
+            syntheses=syntheses,
+            briefs=briefs,
+            rebuttals=rebuttals,
+        )
         if candidate_record is not None and candidate_record.evidence_id not in accepted_ids:
             accepted_ids.append(candidate_record.evidence_id)
+
+        # Macro shocks apply across all watchlist symbols on the frozen snapshot
+        is_macro_shock = (
+            candidate_record is not None
+            and (candidate_record.source_type == SourceType.MACRO_RELEASE or candidate_record.symbol is None)
+        )
+        if is_macro_shock and candidate_record is not None:
+            frozen_price_ctx = dict(result.price_context)
+            frozen_price_ctx["snapshot_id"] = result.bundle.metadata.snapshot_id
+            for other_asset in result.bundle.watchlist:
+                if other_asset.symbol.upper() == resolved_symbol.upper():
+                    continue
+                other_prior_fc = max(
+                    (f for f in forecasts if f.symbol.upper() == other_asset.symbol.upper()),
+                    key=lambda f: f.version,
+                )
+                other_debate = run_debate_for_symbol(
+                    symbol=other_asset.symbol,
+                    asset=other_asset,
+                    verified_evidence=verified,
+                    facts=result.bundle.facts,
+                    price_context=frozen_price_ctx,
+                    settings=cfg,
+                    llm_client=llm_client,
+                    analysis_id=result.bundle.metadata.analysis_id,
+                    snapshot_id=result.bundle.metadata.snapshot_id,
+                    forecast_version=other_prior_fc.version + 1,
+                    prioritized_evidence_ids=[candidate_record.evidence_id],
+                )
+                forecasts, syntheses, briefs, rebuttals = _replace_symbol_debate_artifacts(
+                    other_asset.symbol,
+                    other_debate,
+                    debates_by_symbol=debates_by_symbol,
+                    forecasts=forecasts,
+                    syntheses=syntheses,
+                    briefs=briefs,
+                    rebuttals=rebuttals,
+                )
 
         proposed_weights = propose_weights_from_forecasts(forecasts, cfg.portfolio)
         assets_map = {a.symbol: a for a in result.bundle.watchlist}
@@ -454,32 +585,21 @@ def run_market_shock_step(
             prior_state=result.bundle.portfolio,
             as_of=result.market_context.as_of,
         )
-        stress_tests = run_default_stress_suite(portfolio, cfg.portfolio)
+        watchlist_sectors = list(dict.fromkeys(a.sector for a in result.bundle.watchlist))
+        stress_tests = run_default_stress_suite(
+            portfolio,
+            cfg.portfolio,
+            watchlist_sectors=watchlist_sectors,
+        )
 
-        for sym_asset in result.bundle.watchlist:
-            sym_fc = max(
-                (f for f in forecasts if f.symbol.upper() == sym_asset.symbol.upper()),
-                key=lambda f: f.version,
-            )
-            sym_syn = next(
-                s for s in reversed(syntheses) if (s.symbol or "").upper() == sym_asset.symbol.upper()
-            )
-            explanations_en[sym_asset.symbol] = build_beginner_explanation(
-                asset=sym_asset,
-                synthesis=sym_syn,
-                forecast=sym_fc,
-                portfolio=portfolio,
-                stress_results=stress_tests,
-                language="en",
-            )
-            explanations_hi[sym_asset.symbol] = build_beginner_explanation(
-                asset=sym_asset,
-                synthesis=sym_syn,
-                forecast=sym_fc,
-                portfolio=portfolio,
-                stress_results=stress_tests,
-                language="hi",
-            )
+        explanations_en, explanations_hi = _build_explanations_for_watchlist(
+            result.bundle.watchlist,
+            forecasts,
+            syntheses,
+            portfolio,
+            stress_tests,
+            cfg.portfolio,
+        )
 
     after_weights = _accepted_weights_from_portfolio(result.bundle.watchlist, portfolio)
     after_nav = portfolio.nav if portfolio is not None else before_nav
@@ -490,7 +610,7 @@ def run_market_shock_step(
         portfolio_msg = (
             f"{comparison.portfolio_impact_summary} "
             f"({resolved_symbol} accepted weight: {w_before:.2%} -> {w_after:.2%}; "
-            f"NAV: INR {after_nav:,.2f})."
+            f"NAV: {cfg.portfolio.currency} {after_nav:,.2f})."
         )
         comparison = comparison.model_copy(update={"portfolio_impact_summary": portfolio_msg})
 
@@ -511,6 +631,8 @@ def run_market_shock_step(
         update={
             "metadata": updated_metadata,
             "evidence": bundle_evidence,
+            "briefs": briefs,
+            "rebuttals": rebuttals,
             "syntheses": syntheses,
             "forecasts": forecasts,
             "portfolio": portfolio,
@@ -525,6 +647,7 @@ def run_market_shock_step(
             "pending_evidence": pending,
             "quarantined_evidence": quarantined,
             "all_seen_evidence": all_seen,
+            "debates_by_symbol": debates_by_symbol,
             "explanations_en": explanations_en,
             "explanations_hi": explanations_hi,
             "proposed_weights": proposed_weights,

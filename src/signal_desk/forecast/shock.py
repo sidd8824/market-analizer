@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional, Union
 
-from signal_desk.config import DeskSettings, TRUSTED_PRIMARY_DOMAINS
+from signal_desk.config import DeskSettings
 from signal_desk.ingestion.verifier import classify_shock_input, compute_content_hash
 
 if TYPE_CHECKING:
+    from signal_desk.agents.debate import DebateResult
     from signal_desk.agents.llm_client import DeskLLMClient
 from signal_desk.models import (
     AnalysisBundle,
@@ -99,7 +100,7 @@ def _extract_prior_state(
     )
 
 
-def apply_market_shock_with_artifacts(
+def apply_market_shock_with_debate(
     shock_input: MarketShockInput,
     symbol: str,
     prior_bundle_state: Union[PriorAnalysisState, AnalysisBundle, dict[str, Any]],
@@ -109,8 +110,8 @@ def apply_market_shock_with_artifacts(
     price_context: dict[str, Any],
     settings: DeskSettings,
     llm_client: Optional[DeskLLMClient] = None,
-) -> tuple[ShockComparison, Optional[ForecastRecord], Optional[JudgeSynthesis], Optional[EvidenceRecord]]:
-    """Apply a Market Shock on a frozen snapshot and return comparison plus optional artifacts."""
+) -> tuple[ShockComparison, Optional[DebateResult], Optional[EvidenceRecord]]:
+    """Apply a Market Shock on a frozen snapshot and return comparison, DebateResult, and record."""
     prior = _extract_prior_state(symbol, prior_bundle_state, settings)
     frozen_snapshot_id = prior.snapshot_id
     prior_forecast = prior.forecast
@@ -119,7 +120,8 @@ def apply_market_shock_with_artifacts(
     classification, candidate_record, reason_codes = classify_shock_input(
         shock_input,
         existing_records=all_seen_evidence,
-        trusted_domains=TRUSTED_PRIMARY_DOMAINS,
+        trusted_domains=settings.trusted_primary_domains,
+        macro_domains=settings.macro_domains,
     )
 
     shock_item_id = (
@@ -154,19 +156,21 @@ def apply_market_shock_with_artifacts(
             ),
             unchanged_enforced=True,
         )
-        return comparison, None, None, candidate_record
+        return comparison, None, candidate_record
 
-    # VERIFIED_ACCEPTED branch: incorporate verified evidence on the exact frozen snapshot
+    # VERIFIED_ACCEPTED branch: incorporate verified evidence first on the exact frozen snapshot
     assert candidate_record is not None
     asset = prior.asset or settings.watchlist.get_asset(symbol)
     if asset is None:
         raise ValueError(f"Unknown watchlist asset '{symbol}'")
 
     verified_pool = [
-        rec for rec in verified_evidence if rec.verification_status == VerificationStatus.VERIFIED
+        rec
+        for rec in verified_evidence
+        if rec.verification_status == VerificationStatus.VERIFIED
+        and rec.evidence_id != candidate_record.evidence_id
     ]
-    if all(rec.evidence_id != candidate_record.evidence_id for rec in verified_pool):
-        verified_pool.append(candidate_record)
+    verified_pool.insert(0, candidate_record)
 
     frozen_price_context = dict(price_context)
     frozen_price_context["snapshot_id"] = frozen_snapshot_id
@@ -184,6 +188,7 @@ def apply_market_shock_with_artifacts(
         analysis_id=prior.analysis_id,
         snapshot_id=frozen_snapshot_id,
         forecast_version=prior_forecast.version + 1,
+        prioritized_evidence_ids=[candidate_record.evidence_id],
     )
 
     after_forecast = debate_res.forecast
@@ -225,7 +230,9 @@ def apply_market_shock_with_artifacts(
     if delta_pp is not None and abs(delta_pp) > 1e-9:
         portfolio_summary = (
             f"Probability moved {before_prob:.2%} -> {after_prob:.2%} ({delta_pp:+.2f} pp) on frozen snapshot "
-            f"{frozen_snapshot_id}; target weight review subject to 25% position and 40% sector caps."
+            f"{frozen_snapshot_id}; target weight review subject to "
+            f"{settings.portfolio.max_position_weight:.0%} position and "
+            f"{settings.portfolio.max_sector_weight:.0%} sector caps."
         )
     else:
         portfolio_summary = (
@@ -250,7 +257,35 @@ def apply_market_shock_with_artifacts(
         portfolio_impact_summary=portfolio_summary,
         unchanged_enforced=False,
     )
-    return comparison, after_forecast, after_synthesis, candidate_record
+    return comparison, debate_res, candidate_record
+
+
+def apply_market_shock_with_artifacts(
+    shock_input: MarketShockInput,
+    symbol: str,
+    prior_bundle_state: Union[PriorAnalysisState, AnalysisBundle, dict[str, Any]],
+    verified_evidence: list[EvidenceRecord],
+    all_seen_evidence: list[EvidenceRecord],
+    facts: list[FactItem],
+    price_context: dict[str, Any],
+    settings: DeskSettings,
+    llm_client: Optional[DeskLLMClient] = None,
+) -> tuple[ShockComparison, Optional[ForecastRecord], Optional[JudgeSynthesis], Optional[EvidenceRecord]]:
+    """Apply a Market Shock on a frozen snapshot and return comparison plus optional artifacts."""
+    comparison, debate_res, candidate_record = apply_market_shock_with_debate(
+        shock_input=shock_input,
+        symbol=symbol,
+        prior_bundle_state=prior_bundle_state,
+        verified_evidence=verified_evidence,
+        all_seen_evidence=all_seen_evidence,
+        facts=facts,
+        price_context=price_context,
+        settings=settings,
+        llm_client=llm_client,
+    )
+    if debate_res is None:
+        return comparison, None, None, candidate_record
+    return comparison, debate_res.forecast, debate_res.synthesis, candidate_record
 
 
 def apply_market_shock(

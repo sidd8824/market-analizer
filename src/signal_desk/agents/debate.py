@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any, Optional
@@ -10,9 +11,9 @@ from typing import Any, Optional
 from pydantic import Field
 
 from signal_desk.agents.llm_client import DeskLLMClient
-from signal_desk.config import BENCHMARK_SYMBOL, DeskSettings
+from signal_desk.config import DeskSettings
 from signal_desk.forecast.baseline import compute_trailing_baseline
-from signal_desk.forecast.contract import create_forecast_record
+from signal_desk.forecast.contract import build_event_definition, create_forecast_record
 from signal_desk.ingestion.citation_validator import (
     CitationValidationResult,
     extract_numbers_from_text,
@@ -65,6 +66,9 @@ _HEADWIND_KEYWORDS = (
     "contingencies",
     "headwind",
 )
+_NEGATION_WORDS = frozenset({"no", "not", "never", "without", "neither", "nor", "averted", "avoided"})
+_REVERSAL_WORDS = frozenset({"cooled", "cooling", "eased", "easing", "moderated", "abated", "subsided", "declined", "fell", "dropped", "paused"})
+_TOKEN_RE = re.compile(r"[a-z0-9-]+")
 
 
 class _JudgeDecisionOutput(DeskModel):
@@ -128,6 +132,7 @@ def _extract_price_series(
     symbol: str,
     asset: AssetSpec,
     price_context: dict[str, Any],
+    benchmark_symbol: str = "^NSEI",
 ) -> tuple[list[date], list[float], list[float], FreshnessStatus, Optional[str]]:
     """Normalize flexible price_context inputs into aligned dates and closes."""
     if not price_context:
@@ -150,7 +155,8 @@ def _extract_price_series(
         or prices_map.get(asset.market_ticker)
     )
     bench_obj = (
-        prices_map.get(BENCHMARK_SYMBOL)
+        prices_map.get(benchmark_symbol)
+        or prices_map.get(benchmark_symbol.upper())
         or prices_map.get("NIFTY50")
         or prices_map.get("benchmark")
     )
@@ -172,9 +178,21 @@ def _extract_price_series(
     return dates, s_closes, b_closes, freshness, snap_id or s_snap or b_snap
 
 
+def _prioritize_records(
+    records: list[EvidenceRecord],
+    prioritized_ids: set[str],
+) -> list[EvidenceRecord]:
+    if not prioritized_ids:
+        return records
+    preferred = [r for r in records if r.evidence_id in prioritized_ids]
+    rest = [r for r in records if r.evidence_id not in prioritized_ids]
+    return [*preferred, *rest]
+
+
 def _filter_relevant_evidence(
     symbol: str,
     verified_evidence: list[EvidenceRecord],
+    prioritized_evidence_ids: Optional[list[str]] = None,
 ) -> tuple[list[EvidenceRecord], list[EvidenceRecord], list[EvidenceRecord]]:
     sym_upper = symbol.upper()
     verified_only = [
@@ -192,7 +210,11 @@ def _filter_relevant_evidence(
         for rec in verified_only
         if rec.evidence_id not in macro_ids and rec.symbol and rec.symbol.upper() == sym_upper
     ]
-    return symbol_records, macro_records, [*symbol_records, *macro_records]
+    prio = set(prioritized_evidence_ids or [])
+    symbol_sorted = _prioritize_records(symbol_records, prio)
+    macro_sorted = _prioritize_records(macro_records, prio)
+    relevant_sorted = _prioritize_records([*symbol_sorted, *macro_sorted], prio)
+    return symbol_sorted, macro_sorted, relevant_sorted
 
 
 def _truncate_on_word_boundary(text: str, max_len: int = 160) -> str:
@@ -266,6 +288,9 @@ def _deterministic_brief(
     symbol_records: list[EvidenceRecord],
     macro_records: list[EvidenceRecord],
     facts_by_ev: dict[str, list[FactItem]],
+    *,
+    bench_name: str = "NIFTY 50",
+    horizon_sessions: int = 20,
 ) -> AgentBrief:
     all_records = [*symbol_records, *macro_records]
     claims: list[CitationRef] = []
@@ -286,11 +311,11 @@ def _deterministic_brief(
             symbol=symbol,
             claims=claims,
             uncertainties=[
-                f"Near-term {asset.sector} margin and client/credit demand sensitivity over 20 sessions.",
-                "Benchmark relative moves vs NIFTY 50 can dominate short 20-session horizons.",
+                f"Near-term {asset.sector} margin and client/credit demand sensitivity over {horizon_sessions} sessions.",
+                f"Benchmark relative moves vs {bench_name} can dominate short {horizon_sessions}-session horizons.",
             ],
             invalidation_condition=(
-                f"{symbol} breaks down relative to NIFTY 50 on deteriorating earnings guidance or negative exchange filing."
+                f"{symbol} breaks down relative to {bench_name} on deteriorating earnings guidance or negative exchange filing."
             ),
             summary=f"Bull case highlights verified {symbol} operating metrics and primary-source disclosures.",
         )
@@ -310,10 +335,10 @@ def _deterministic_brief(
             claims=claims,
             uncertainties=[
                 "Domestic policy tightening and inflation persistence may cap near-term valuation multiples.",
-                "Short-window equity variance against NIFTY 50 remains elevated.",
+                f"Short-window equity variance against {bench_name} remains elevated.",
             ],
             invalidation_condition=(
-                f"Broad-based sector rally or dovish macro shift lifts {symbol} excess return consistently above NIFTY 50."
+                f"Broad-based sector rally or dovish macro shift lifts {symbol} excess return consistently above {bench_name}."
             ),
             summary=f"Bear case emphasizes macro policy tightening and downside risk for {symbol}.",
         )
@@ -332,7 +357,7 @@ def _deterministic_brief(
         symbol=symbol,
         claims=claims,
         uncertainties=[
-            "20-trading-session equity outperformance has high noise relative to quarterly fundamentals.",
+            f"{horizon_sessions}-trading-session equity outperformance has high noise relative to quarterly fundamentals.",
             "Only verified primary sources are admissible; unverified rumors are excluded.",
         ],
         invalidation_condition=(
@@ -347,6 +372,9 @@ def _deterministic_rebuttals(
     bull: AgentBrief,
     bear: AgentBrief,
     skeptic: AgentBrief,
+    *,
+    bench_name: str = "NIFTY 50",
+    horizon_sessions: int = 20,
 ) -> list[Rebuttal]:
     bull_ids = [c.evidence_id for c in bull.claims]
     bear_ids = [c.evidence_id for c in bear.claims]
@@ -364,7 +392,7 @@ def _deterministic_rebuttals(
             agent_role=AgentRole.BEAR,
             target_role=AgentRole.BULL,
             points=[
-                f"Solid historical results do not guarantee 20-session outperformance over NIFTY 50 if macro rates stay tight."
+                f"Solid historical results do not guarantee {horizon_sessions}-session outperformance over {bench_name} if macro rates stay tight."
             ],
             evidence_ids=list(dict.fromkeys([*bear_ids, *bull_ids]))[:3],
         ),
@@ -372,7 +400,7 @@ def _deterministic_rebuttals(
             agent_role=AgentRole.SKEPTIC,
             target_role=AgentRole.BULL,
             points=[
-                f"Verify whether {symbol}'s cited filing figures are already priced into the trailing 20-session baseline."
+                f"Verify whether {symbol}'s cited filing figures are already priced into the trailing {horizon_sessions}-session baseline."
             ],
             evidence_ids=list(dict.fromkeys([*skeptic_ids, *bull_ids]))[:3],
         ),
@@ -380,17 +408,53 @@ def _deterministic_rebuttals(
             agent_role=AgentRole.SKEPTIC,
             target_role=AgentRole.BEAR,
             points=[
-                "Separate sector-specific rate sensitivity from broader index moves already reflected in NIFTY 50."
+                f"Separate sector-specific rate sensitivity from broader index moves already reflected in {bench_name}."
             ],
             evidence_ids=list(dict.fromkeys([*skeptic_ids, *bear_ids]))[:3],
         ),
     ]
 
 
+def _score_keyword_polarity(text_lower: str) -> tuple[int, int]:
+    """Count word-boundary positive and headwind keyword hits with negation/reversal windowing."""
+    pos_hits = 0
+    neg_hits = 0
+
+    def _is_negated_or_reversed(start_idx: int, end_idx: int) -> bool:
+        before_tokens = _TOKEN_RE.findall(text_lower[max(0, start_idx - 40):start_idx])[-3:]
+        after_tokens = _TOKEN_RE.findall(text_lower[end_idx:end_idx + 30])[:2]
+        return any(tok in _NEGATION_WORDS or tok in _REVERSAL_WORDS for tok in before_tokens) or any(
+            tok in _REVERSAL_WORDS for tok in after_tokens
+        )
+
+    for kw in _POSITIVE_KEYWORDS:
+        pat = re.compile(r"\b" + r"\s+".join(re.escape(p) for p in kw.split()) + r"\b")
+        matches = list(pat.finditer(text_lower))
+        if not matches:
+            continue
+        if any(not _is_negated_or_reversed(m.start(), m.end()) for m in matches):
+            pos_hits += 1
+        else:
+            neg_hits += 1
+
+    for kw in _HEADWIND_KEYWORDS:
+        pat = re.compile(r"\b" + r"\s+".join(re.escape(p) for p in kw.split()) + r"\b")
+        matches = list(pat.finditer(text_lower))
+        if not matches:
+            continue
+        if any(not _is_negated_or_reversed(m.start(), m.end()) for m in matches):
+            neg_hits += 1
+        else:
+            pos_hits += 1
+
+    return pos_hits, neg_hits
+
+
 def _compute_evidence_tilt(
     asset: AssetSpec,
     relevant_records: list[EvidenceRecord],
     facts: list[FactItem],
+    settings: Optional[DeskSettings] = None,
 ) -> tuple[float, list[str]]:
     """Compute bounded deterministic probability tilt using deduplicated verified records."""
     seen_groups: set[str] = set()
@@ -404,23 +468,26 @@ def _compute_evidence_tilt(
         seen_groups.add(group_key)
 
         text_lower = f"{rec.title or ''} {rec.excerpt}".lower()
-        pos_hits = sum(1 for kw in _POSITIVE_KEYWORDS if kw in text_lower)
-        neg_hits = sum(1 for kw in _HEADWIND_KEYWORDS if kw in text_lower)
+        pos_hits, neg_hits = _score_keyword_polarity(text_lower)
+        net_hits = pos_hits - neg_hits
 
         if rec.source_type == SourceType.MACRO_RELEASE or rec.symbol is None:
-            # Macro transmission depends on sector sensitivity
-            if neg_hits > 0:
-                delta = -0.045 if asset.sector == "Financial Services" else -0.02
+            if net_hits < 0:
+                delta = (
+                    settings.macro_tilt_for_sector(asset.sector)
+                    if settings is not None
+                    else (-0.045 if asset.sector == "Financial Services" else -0.02)
+                )
                 tilt += delta
                 notes.append(f"Macro tightening signal ({rec.evidence_id}) tilt {delta:+.3f}")
-            elif pos_hits > 0:
+            elif net_hits > 0:
                 tilt += 0.02
                 notes.append(f"Supportive macro signal ({rec.evidence_id}) tilt +0.020")
         else:
             rec_delta = 0.0
-            if pos_hits > neg_hits:
+            if net_hits > 0:
                 rec_delta = 0.035
-            elif neg_hits > pos_hits:
+            elif net_hits < 0:
                 rec_delta = -0.035
             tilt += rec_delta
             if rec_delta != 0.0:
@@ -440,10 +507,13 @@ def _build_evidence_prompt(
     records: list[EvidenceRecord],
     facts: list[FactItem],
     baseline_prob: float,
+    *,
+    bench_symbol: str = "^NSEI",
+    horizon_sessions: int = 20,
 ) -> str:
     lines = [
-        f"Asset: {asset.name} ({symbol}, Sector: {asset.sector}) vs {BENCHMARK_SYMBOL}",
-        f"Trailing 20-session empirical baseline probability: {baseline_prob:.3f}",
+        f"Asset: {asset.name} ({symbol}, Sector: {asset.sector}) vs {bench_symbol}",
+        f"Trailing {horizon_sessions}-session empirical baseline probability: {baseline_prob:.3f}",
         "Verified Evidence Records (cite ONLY these evidence_id values):",
     ]
     for rec in records[:6]:
@@ -460,130 +530,105 @@ def _build_evidence_prompt(
     return "\n".join(lines)
 
 
-def run_debate_for_symbol(
+def _build_abstained_debate_result(
+    *,
+    symbol: str,
+    run_analysis_id: str,
+    resolved_snapshot_id: str,
+    start_session: date,
+    relevant_records: list[EvidenceRecord],
+    abstention_reasons: list[str],
+    min_sessions: int,
+    settings: DeskSettings,
+    client: DeskLLMClient,
+    forecast_version: int,
+    event_definition: str,
+) -> DebateResult:
+    combined_reason = " ".join(abstention_reasons)
+    bench_sym = settings.watchlist.benchmark.symbol
+    abstained_briefs = [
+        AgentBrief(
+            agent_role=role,
+            symbol=symbol,
+            claims=[],
+            uncertainties=[combined_reason],
+            invalidation_condition=f"Provide >=2 verified primary sources and >={min_sessions} aligned trading closes.",
+            summary=f"{role.value.title()} abstained due to insufficient verified inputs.",
+        )
+        for role in (AgentRole.BULL, AgentRole.BEAR, AgentRole.SKEPTIC)
+    ]
+    abstained_synthesis = JudgeSynthesis(
+        symbol=symbol,
+        strongest_bull="Insufficient verified evidence to construct a grounded bull case.",
+        strongest_bear="Insufficient verified evidence to construct a grounded bear case.",
+        resolved_disagreements=[],
+        open_uncertainties=abstention_reasons,
+        change_triggers=["Ingest at least 2 verified primary records and fresh aligned daily closes."],
+        plain_language_thesis=f"Abstained on {symbol}: {combined_reason}",
+        top_risk=combined_reason,
+        evidence_ids=[r.evidence_id for r in relevant_records],
+    )
+    abstained_forecast = create_forecast_record(
+        symbol=symbol,
+        analysis_id=run_analysis_id,
+        snapshot_id=resolved_snapshot_id,
+        start_session=start_session,
+        probability=None,
+        rationale=f"Explicit abstention: {combined_reason}",
+        evidence_ids=[r.evidence_id for r in relevant_records],
+        benchmark=bench_sym,
+        version=forecast_version,
+        horizon_sessions=settings.horizon_sessions,
+        mode=settings.mode,
+        abstained=True,
+        abstention_reason=combined_reason,
+        baseline_probability=None,
+        method_version=settings.method_version,
+        event_definition=event_definition,
+    )
+    return DebateResult(
+        symbol=symbol,
+        briefs=abstained_briefs,
+        rebuttals=[],
+        synthesis=abstained_synthesis,
+        forecast=abstained_forecast,
+        citation_validation=CitationValidationResult(is_valid=True),
+        synthesis_valid=False,
+        synthesis_issues=[combined_reason],
+        used_live_llm=False,
+        call_count=client.call_count,
+        latency_ms=client.total_latency_ms,
+        model_name=client.effective_model_name,
+        provider=client.effective_provider,
+    )
+
+
+def _run_briefs_and_citation_gate(
+    *,
     symbol: str,
     asset: AssetSpec,
-    verified_evidence: list[EvidenceRecord],
-    facts: list[FactItem],
-    price_context: dict[str, Any],
+    symbol_records: list[EvidenceRecord],
+    macro_records: list[EvidenceRecord],
+    relevant_map: dict[str, EvidenceRecord],
+    relevant_facts: list[FactItem],
+    facts_by_ev: dict[str, list[FactItem]],
+    prompt_context: str,
     settings: DeskSettings,
-    llm_client: Optional[DeskLLMClient] = None,
-    *,
-    analysis_id: Optional[str] = None,
-    snapshot_id: Optional[str] = None,
-    forecast_version: int = 1,
-) -> DebateResult:
-    """Run adversarial Bull/Bear/Skeptic debate, citation gate, and Judge forecast."""
-    client = llm_client or DeskLLMClient(settings)
-    run_analysis_id = analysis_id or f"run-{symbol.lower()}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-
-    symbol_records, macro_records, relevant_records = _filter_relevant_evidence(symbol, verified_evidence)
-    relevant_map = {rec.evidence_id: rec for rec in relevant_records}
-    relevant_facts = [
-        fact
-        for fact in facts
-        if fact.evidence_id in relevant_map
-        and (fact.symbol is None or fact.symbol.upper() == symbol.upper())
-    ]
-    facts_by_ev: dict[str, list[FactItem]] = {}
-    for fact in relevant_facts:
-        facts_by_ev.setdefault(fact.evidence_id, []).append(fact)
-
-    dates, stock_closes, bench_closes, price_freshness, ctx_snap_id = _extract_price_series(
-        symbol, asset, price_context
-    )
-    resolved_snapshot_id = snapshot_id or ctx_snap_id or f"snap-{symbol.lower()}-default"
-
-    min_sessions = max(2, min(settings.horizon_sessions + 1, 21))
-    unique_count = _unique_source_count(relevant_records)
-
-    abstention_reasons: list[str] = []
-    if len(symbol_records) < 1:
-        abstention_reasons.append(f"No verified company-specific primary evidence for {symbol}.")
-    if unique_count < 2:
-        abstention_reasons.append(
-            f"Insufficient verified evidence ({unique_count} unique source(s); minimum 2 required)."
-        )
-    if not stock_closes or not bench_closes or len(stock_closes) != len(bench_closes):
-        abstention_reasons.append(f"Aligned close series missing for {symbol} and {BENCHMARK_SYMBOL}.")
-    elif len(stock_closes) < min_sessions:
-        abstention_reasons.append(
-            f"Price history too short ({len(stock_closes)} sessions; minimum {min_sessions} required)."
-        )
-    elif price_freshness == FreshnessStatus.STALE:
-        abstention_reasons.append(f"Price snapshot for {symbol} is marked stale.")
-
-    start_session = dates[-1] if dates else datetime.now(timezone.utc).date()
-
-    # Fail closed with explicit abstention when evidence or price data is insufficient
-    if abstention_reasons:
-        combined_reason = " ".join(abstention_reasons)
-        abstained_briefs = [
-            AgentBrief(
-                agent_role=role,
-                symbol=symbol,
-                claims=[],
-                uncertainties=[combined_reason],
-                invalidation_condition="Provide >=2 verified primary sources and >=21 aligned trading closes.",
-                summary=f"{role.value.title()} abstained due to insufficient verified inputs.",
-            )
-            for role in (AgentRole.BULL, AgentRole.BEAR, AgentRole.SKEPTIC)
-        ]
-        abstained_synthesis = JudgeSynthesis(
-            symbol=symbol,
-            strongest_bull="Insufficient verified evidence to construct a grounded bull case.",
-            strongest_bear="Insufficient verified evidence to construct a grounded bear case.",
-            resolved_disagreements=[],
-            open_uncertainties=abstention_reasons,
-            change_triggers=["Ingest at least 2 verified primary records and fresh aligned daily closes."],
-            plain_language_thesis=f"Abstained on {symbol}: {combined_reason}",
-            top_risk=combined_reason,
-            evidence_ids=[r.evidence_id for r in relevant_records],
-        )
-        abstained_forecast = create_forecast_record(
-            symbol=symbol,
-            analysis_id=run_analysis_id,
-            snapshot_id=resolved_snapshot_id,
-            start_session=start_session,
-            probability=None,
-            rationale=f"Explicit abstention: {combined_reason}",
-            evidence_ids=[r.evidence_id for r in relevant_records],
-            version=forecast_version,
-            horizon_sessions=settings.horizon_sessions,
-            mode=settings.mode,
-            abstained=True,
-            abstention_reason=combined_reason,
-            baseline_probability=None,
-            method_version=settings.method_version,
-        )
-        return DebateResult(
-            symbol=symbol,
-            briefs=abstained_briefs,
-            rebuttals=[],
-            synthesis=abstained_synthesis,
-            forecast=abstained_forecast,
-            citation_validation=CitationValidationResult(is_valid=True),
-            synthesis_valid=False,
-            synthesis_issues=[combined_reason],
-            used_live_llm=False,
-            call_count=client.call_count,
-            latency_ms=client.total_latency_ms,
-            model_name=client.effective_model_name,
-            provider=client.effective_provider,
-        )
-
-    baseline_prob = compute_trailing_baseline(
-        stock_closes,
-        bench_closes,
-        as_of_idx=len(stock_closes) - 1,
-        horizon=settings.horizon_sessions,
-        lookback=settings.horizon_sessions,
-    )
-    prompt_context = _build_evidence_prompt(symbol, asset, relevant_records, relevant_facts, baseline_prob)
+    client: DeskLLMClient,
+) -> tuple[list[AgentBrief], list[Rebuttal], CitationValidationResult]:
+    bench_name = settings.watchlist.benchmark.name
+    horizon = settings.horizon_sessions
 
     def _make_role_brief(role: AgentRole) -> AgentBrief:
         fallback = lambda: _deterministic_brief(
-            role, symbol, asset, symbol_records, macro_records, facts_by_ev
+            role,
+            symbol,
+            asset,
+            symbol_records,
+            macro_records,
+            facts_by_ev,
+            bench_name=bench_name,
+            horizon_sessions=horizon,
         )
         system_prompt = (
             f"You are the {role.value.upper()} analyst on an Indian equity research desk. "
@@ -597,24 +642,30 @@ def run_debate_for_symbol(
         )
         return brief.model_copy(update={"agent_role": role, "symbol": symbol})
 
-    # Step 1: Parallel Bull, Bear, Skeptic briefs
     with ThreadPoolExecutor(max_workers=3) as pool:
         fut_bull = pool.submit(_make_role_brief, AgentRole.BULL)
         fut_bear = pool.submit(_make_role_brief, AgentRole.BEAR)
         fut_skeptic = pool.submit(_make_role_brief, AgentRole.SKEPTIC)
-        bull_brief = fut_bull.result()
-        bear_brief = fut_bear.result()
-        skeptic_brief = fut_skeptic.result()
+        briefs = [fut_bull.result(), fut_bear.result(), fut_skeptic.result()]
 
-    briefs = [bull_brief, bear_brief, skeptic_brief]
+    rebuttals = _deterministic_rebuttals(
+        symbol,
+        briefs[0],
+        briefs[1],
+        briefs[2],
+        bench_name=bench_name,
+        horizon_sessions=horizon,
+    )
 
-    # Step 2: One bounded rebuttal round
-    rebuttals = _deterministic_rebuttals(symbol, bull_brief, bear_brief, skeptic_brief)
-
-    # Step 3: Validate all brief citations strictly against verified evidence (including entailment)
     all_claims = [claim for brief in briefs for claim in brief.claims]
     citation_check = validate_citations(
-        all_claims, relevant_map, relevant_facts, strict_entailment=True
+        all_claims,
+        relevant_map,
+        relevant_facts,
+        strict_entailment=True,
+        watchlist=settings.watchlist,
+        horizon_sessions=horizon,
+        benchmark_name=bench_name,
     )
 
     if not citation_check.is_valid:
@@ -623,31 +674,164 @@ def run_debate_for_symbol(
         for brief in briefs:
             kept = [c for c in brief.claims if (c.evidence_id, c.claim_text) in valid_set]
             if not kept:
-                # Replace invalid live-LLM claims with deterministic grounded brief for that role
                 kept = _deterministic_brief(
-                    brief.agent_role, symbol, asset, symbol_records, macro_records, facts_by_ev
+                    brief.agent_role,
+                    symbol,
+                    asset,
+                    symbol_records,
+                    macro_records,
+                    facts_by_ev,
+                    bench_name=bench_name,
+                    horizon_sessions=horizon,
                 ).claims
             cleaned_briefs.append(brief.model_copy(update={"claims": kept}))
         briefs = cleaned_briefs
         all_claims = [claim for brief in briefs for claim in brief.claims]
         citation_check = validate_citations(
-            all_claims, relevant_map, relevant_facts, strict_entailment=True
+            all_claims,
+            relevant_map,
+            relevant_facts,
+            strict_entailment=True,
+            watchlist=settings.watchlist,
+            horizon_sessions=horizon,
+            benchmark_name=bench_name,
         )
 
-    # Deterministic Judge synthesis + bounded probability calibration
-    tilt, tilt_notes = _compute_evidence_tilt(asset, relevant_records, relevant_facts)
+    return briefs, rebuttals, citation_check
+
+
+def run_debate_for_symbol(
+    symbol: str,
+    asset: AssetSpec,
+    verified_evidence: list[EvidenceRecord],
+    facts: list[FactItem],
+    price_context: dict[str, Any],
+    settings: DeskSettings,
+    llm_client: Optional[DeskLLMClient] = None,
+    *,
+    analysis_id: Optional[str] = None,
+    snapshot_id: Optional[str] = None,
+    forecast_version: int = 1,
+    prioritized_evidence_ids: Optional[list[str]] = None,
+) -> DebateResult:
+    """Run adversarial Bull/Bear/Skeptic debate, citation gate, and Judge forecast."""
+    client = llm_client or DeskLLMClient(settings)
+    run_analysis_id = analysis_id or f"run-{symbol.lower()}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    bench_sym = settings.watchlist.benchmark.symbol
+    bench_name = settings.watchlist.benchmark.name
+    horizon = settings.horizon_sessions
+    event_definition = build_event_definition(benchmark_name=bench_name, horizon_sessions=horizon)
+
+    symbol_records, macro_records, relevant_records = _filter_relevant_evidence(
+        symbol, verified_evidence, prioritized_evidence_ids=prioritized_evidence_ids
+    )
+    relevant_map = {rec.evidence_id: rec for rec in relevant_records}
+    relevant_facts = [
+        fact
+        for fact in facts
+        if fact.evidence_id in relevant_map
+        and (fact.symbol is None or fact.symbol.upper() == symbol.upper())
+    ]
+    facts_by_ev: dict[str, list[FactItem]] = {}
+    for fact in relevant_facts:
+        facts_by_ev.setdefault(fact.evidence_id, []).append(fact)
+
+    dates, stock_closes, bench_closes, price_freshness, ctx_snap_id = _extract_price_series(
+        symbol, asset, price_context, benchmark_symbol=bench_sym
+    )
+    resolved_snapshot_id = snapshot_id or ctx_snap_id or f"snap-{symbol.lower()}-default"
+
+    min_sessions = max(2, horizon + 1)
+    unique_count = _unique_source_count(relevant_records)
+
+    abstention_reasons: list[str] = []
+    if len(symbol_records) < 1:
+        abstention_reasons.append(f"No verified company-specific primary evidence for {symbol}.")
+    if unique_count < 2:
+        abstention_reasons.append(
+            f"Insufficient verified evidence ({unique_count} unique source(s); minimum 2 required)."
+        )
+    if not stock_closes or not bench_closes or len(stock_closes) != len(bench_closes):
+        abstention_reasons.append(f"Aligned close series missing for {symbol} and {bench_sym}.")
+    elif len(stock_closes) < min_sessions:
+        abstention_reasons.append(
+            f"Price history too short ({len(stock_closes)} sessions; minimum {min_sessions} required)."
+        )
+    elif price_freshness == FreshnessStatus.STALE:
+        abstention_reasons.append(f"Price snapshot for {symbol} is marked stale.")
+
+    start_session = dates[-1] if dates else datetime.now(timezone.utc).date()
+
+    if abstention_reasons:
+        return _build_abstained_debate_result(
+            symbol=symbol,
+            run_analysis_id=run_analysis_id,
+            resolved_snapshot_id=resolved_snapshot_id,
+            start_session=start_session,
+            relevant_records=relevant_records,
+            abstention_reasons=abstention_reasons,
+            min_sessions=min_sessions,
+            settings=settings,
+            client=client,
+            forecast_version=forecast_version,
+            event_definition=event_definition,
+        )
+
+    baseline_prob = compute_trailing_baseline(
+        stock_closes,
+        bench_closes,
+        as_of_idx=len(stock_closes) - 1,
+        horizon=horizon,
+        lookback=horizon,
+    )
+    prompt_context = _build_evidence_prompt(
+        symbol,
+        asset,
+        relevant_records,
+        relevant_facts,
+        baseline_prob,
+        bench_symbol=bench_sym,
+        horizon_sessions=horizon,
+    )
+
+    briefs, rebuttals, citation_check = _run_briefs_and_citation_gate(
+        symbol=symbol,
+        asset=asset,
+        symbol_records=symbol_records,
+        macro_records=macro_records,
+        relevant_map=relevant_map,
+        relevant_facts=relevant_facts,
+        facts_by_ev=facts_by_ev,
+        prompt_context=prompt_context,
+        settings=settings,
+        client=client,
+    )
+
+    tilt, tilt_notes = _compute_evidence_tilt(asset, relevant_records, relevant_facts, settings=settings)
     final_prob = round(max(0.10, min(0.90, baseline_prob + tilt)), 4)
 
     cited_ids = list(dict.fromkeys([c.evidence_id for c in citation_check.valid_citations]))
     if not cited_ids:
         cited_ids = [r.evidence_id for r in relevant_records[:3]]
 
+    prio_set = set(prioritized_evidence_ids or [])
+    lead_rec = next(
+        (r for r in relevant_records if r.evidence_id in prio_set),
+        relevant_records[0],
+    )
+    if lead_rec.evidence_id not in cited_ids:
+        cited_ids = [lead_rec.evidence_id, *cited_ids]
+    lead_label = _truncate_on_word_boundary(
+        sanitize_external_text(lead_rec.title or lead_rec.publisher),
+        max_len=90,
+    )
+
     bull_point = briefs[0].claims[0].claim_text if briefs[0].claims else briefs[0].invalidation_condition
     bear_point = briefs[1].claims[0].claim_text if briefs[1].claims else briefs[1].invalidation_condition
     top_risk = (
         briefs[1].claims[0].claim_text
         if briefs[1].claims
-        else f"Macro tightening or sector slowdown causes {symbol} to lag NIFTY 50."
+        else f"Macro tightening or sector slowdown causes {symbol} to lag {bench_name}."
     )
 
     deterministic_synthesis = JudgeSynthesis(
@@ -665,8 +849,9 @@ def run_debate_for_symbol(
             briefs[1].invalidation_condition,
         ],
         plain_language_thesis=(
-            f"For {asset.name} ({symbol}), verified primary filings provide clear operating context, "
-            f"balanced against macro and sector risks in {asset.sector} relative to NIFTY 50 over the next 20 trading sessions."
+            f"For {asset.name} ({symbol}), verified primary evidence led by {lead_rec.evidence_id} "
+            f"({lead_label}) provides operating context, balanced against macro and sector risks in "
+            f"{asset.sector} relative to {bench_name} over the next {horizon} trading sessions."
         ),
         top_risk=top_risk,
         evidence_ids=cited_ids,
@@ -706,12 +891,25 @@ def run_debate_for_symbol(
     )
 
     synthesis = judge_out.synthesis.model_copy(update={"symbol": symbol})
-    synth_ok, synth_issues = validate_synthesis_citations(synthesis, relevant_map, relevant_facts)
+    synth_ok, synth_issues = validate_synthesis_citations(
+        synthesis,
+        relevant_map,
+        relevant_facts,
+        watchlist=settings.watchlist,
+        horizon_sessions=horizon,
+        benchmark_name=bench_name,
+    )
 
     if not synth_ok:
-        # Fail closed on live hallucinated synthesis: revert to verified deterministic synthesis
         synthesis = deterministic_synthesis
-        synth_ok, synth_issues = validate_synthesis_citations(synthesis, relevant_map, relevant_facts)
+        synth_ok, synth_issues = validate_synthesis_citations(
+            synthesis,
+            relevant_map,
+            relevant_facts,
+            watchlist=settings.watchlist,
+            horizon_sessions=horizon,
+            benchmark_name=bench_name,
+        )
         final_prob = round(max(0.10, min(0.90, baseline_prob + tilt)), 4)
         rationale = _fallback_judge().rationale
     else:
@@ -728,13 +926,15 @@ def run_debate_for_symbol(
             probability=None,
             rationale=f"Abstained after synthesis citation check failed: {'; '.join(synth_issues)}",
             evidence_ids=cited_ids,
+            benchmark=bench_sym,
             version=forecast_version,
-            horizon_sessions=settings.horizon_sessions,
+            horizon_sessions=horizon,
             mode=settings.mode,
             abstained=True,
             abstention_reason="Final synthesis failed citation grounding.",
             baseline_probability=baseline_prob,
             method_version=settings.method_version,
+            event_definition=event_definition,
         )
     else:
         forecast = create_forecast_record(
@@ -745,12 +945,14 @@ def run_debate_for_symbol(
             probability=final_prob,
             rationale=rationale,
             evidence_ids=synthesis.evidence_ids,
+            benchmark=bench_sym,
             version=forecast_version,
-            horizon_sessions=settings.horizon_sessions,
+            horizon_sessions=horizon,
             mode=settings.mode,
             abstained=False,
             baseline_probability=baseline_prob,
             method_version=settings.method_version,
+            event_definition=event_definition,
         )
 
     return DebateResult(

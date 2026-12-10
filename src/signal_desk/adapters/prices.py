@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as dt_time, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -133,10 +133,15 @@ def load_fixture_prices(
     settings: Optional[DeskSettings] = None,
     *,
     now: Optional[datetime] = None,
-    stale_after_hours: float = 72.0,
+    stale_after_hours: Optional[float] = None,
+    delayed_after_minutes: Optional[float] = None,
 ) -> dict[str, PriceSnapshot]:
     """Load curated offline price series from data/fixtures/prices.json."""
     cfg = settings or get_settings()
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
+    effective_delayed = (
+        delayed_after_minutes if delayed_after_minutes is not None else cfg.delayed_after_minutes
+    )
     prices_path = cfg.resolve_path(cfg.fixture_dir) / "prices.json"
     if not prices_path.exists():
         raise FileNotFoundError(f"Price fixture file not found: {prices_path}")
@@ -151,12 +156,14 @@ def load_fixture_prices(
             snap = apply_freshness_status(
                 snap,
                 now=now,
-                stale_after_hours=stale_after_hours,
+                delayed_after_minutes=effective_delayed,
+                stale_after_hours=effective_stale,
             )
         else:
             status, is_delayed, note = classify_price_freshness(
                 snap.quote_timestamp,
-                stale_after_hours=stale_after_hours,
+                delayed_after_minutes=effective_delayed,
+                stale_after_hours=effective_stale,
             )
             if status == FreshnessStatus.STALE:
                 snap = snap.model_copy(
@@ -223,6 +230,7 @@ def _parse_yahoo_chart_payload(
     snapshot_id: str,
     now: Optional[datetime],
     stale_after_hours: float,
+    delayed_after_minutes: float = 20.0,
 ) -> PriceSnapshot:
     results = (payload.get("chart") or {}).get("result") or []
     if not results:
@@ -230,7 +238,10 @@ def _parse_yahoo_chart_payload(
     chart = results[0]
     meta = chart.get("meta") or {}
     timestamps = chart.get("timestamp") or []
-    quotes = ((chart.get("indicators") or {}).get("quote") or [{}])[0]
+    indicators = chart.get("indicators") or {}
+    quotes = (indicators.get("quote") or [{}])[0]
+    adj_list = indicators.get("adjclose") or []
+    adj_closes_raw = (adj_list[0].get("adjclose") if adj_list and isinstance(adj_list[0], dict) else None) or []
     closes_raw = quotes.get("close") or []
     opens_raw = quotes.get("open") or []
     highs_raw = quotes.get("high") or []
@@ -242,9 +253,9 @@ def _parse_yahoo_chart_payload(
     by_date: dict[date, tuple[float, float, float, float, int]] = {}
 
     for idx, ts in enumerate(timestamps):
-        if idx >= len(closes_raw):
-            break
-        close_val = closes_raw[idx]
+        raw_close = closes_raw[idx] if idx < len(closes_raw) else None
+        adj_close = adj_closes_raw[idx] if idx < len(adj_closes_raw) else None
+        close_val = adj_close if adj_close is not None else raw_close
         if close_val is None:
             continue
         open_val = opens_raw[idx] if idx < len(opens_raw) and opens_raw[idx] is not None else close_val
@@ -269,6 +280,7 @@ def _parse_yahoo_chart_payload(
     status, is_delayed, note = classify_price_freshness(
         quote_ts,
         now=now,
+        delayed_after_minutes=delayed_after_minutes,
         stale_after_hours=stale_after_hours,
     )
 
@@ -302,6 +314,7 @@ def _fetch_via_yfinance(
     interval: str,
     now: Optional[datetime],
     stale_after_hours: float,
+    delayed_after_minutes: float = 20.0,
 ) -> PriceSnapshot:
     try:
         import yfinance as yf
@@ -309,7 +322,7 @@ def _fetch_via_yfinance(
         raise PriceFetchError("yfinance fallback is unavailable") from exc
 
     ticker = yf.Ticker(market_ticker)
-    hist = ticker.history(period=range_str, interval=interval, auto_adjust=False)
+    hist = ticker.history(period=range_str, interval=interval, auto_adjust=True)
     if hist is None or hist.empty:
         raise PriceFetchError(f"yfinance returned empty history for {market_ticker}")
 
@@ -319,6 +332,7 @@ def _fetch_via_yfinance(
     highs: list[float] = []
     lows: list[float] = []
     volumes: list[int] = []
+    last_bar_ts: Optional[datetime] = None
 
     for idx, row in hist.iterrows():
         close_val = row.get("Close")
@@ -331,14 +345,19 @@ def _fetch_via_yfinance(
         highs.append(round(float(row.get("High", close_val)), 4))
         lows.append(round(float(row.get("Low", close_val)), 4))
         volumes.append(int(row.get("Volume", 0) or 0))
+        if hasattr(idx, "to_pydatetime"):
+            last_bar_ts = _ensure_utc(idx.to_pydatetime())
+        elif isinstance(idx, datetime):
+            last_bar_ts = _ensure_utc(idx)
 
     if not dates:
         raise PriceFetchError(f"yfinance returned zero non-null closes for {market_ticker}")
 
-    quote_ts = _ensure_utc(now or datetime.now(timezone.utc))
+    quote_ts = last_bar_ts or _ensure_utc(datetime.combine(dates[-1], dt_time(15, 30), tzinfo=IST))
     status, is_delayed, note = classify_price_freshness(
         quote_ts,
         now=now,
+        delayed_after_minutes=delayed_after_minutes,
         stale_after_hours=stale_after_hours,
     )
     return PriceSnapshot(
@@ -373,12 +392,17 @@ def fetch_live_prices(
     client: Optional[httpx.Client] = None,
     use_yfinance_fallback: bool = True,
     now: Optional[datetime] = None,
-    stale_after_hours: float = 72.0,
+    stale_after_hours: Optional[float] = None,
+    delayed_after_minutes: Optional[float] = None,
 ) -> dict[str, PriceSnapshot]:
     """Fetch live daily price series from Yahoo Finance with bounded retries and strict live isolation."""
     cfg = settings or get_settings()
     wl = watchlist or cfg.watchlist
     effective_timeout = timeout_s if timeout_s is not None else cfg.http_timeout_s
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
+    effective_delayed = (
+        delayed_after_minutes if delayed_after_minutes is not None else cfg.delayed_after_minutes
+    )
     fetch_now = _ensure_utc(now or datetime.now(timezone.utc))
     snapshot_id = f"snap-live-{fetch_now.strftime('%Y%m%dT%H%M%SZ')}"
 
@@ -408,7 +432,8 @@ def fetch_live_prices(
                         market_ticker=asset.market_ticker,
                         snapshot_id=snapshot_id,
                         now=fetch_now,
-                        stale_after_hours=stale_after_hours,
+                        stale_after_hours=effective_stale,
+                        delayed_after_minutes=effective_delayed,
                     )
                     break
                 except (httpx.HTTPError, ValueError, KeyError, PriceFetchError) as exc:
@@ -425,7 +450,8 @@ def fetch_live_prices(
                         range_str=range_str,
                         interval=interval,
                         now=fetch_now,
-                        stale_after_hours=stale_after_hours,
+                        stale_after_hours=effective_stale,
+                        delayed_after_minutes=effective_delayed,
                     )
                 except Exception as yf_exc:  # noqa: BLE001
                     last_exc = yf_exc

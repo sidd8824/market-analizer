@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from signal_desk.models import (
     PortfolioConfig,
     PortfolioState,
@@ -9,16 +11,29 @@ from signal_desk.models import (
     StressTestResult,
 )
 
+_KNOWN_SECTOR_STRESS_DEFAULTS: dict[str, tuple[str, float, str]] = {
+    "IT Services": (
+        "IT Services -15% Shock",
+        -0.15,
+        "Global enterprise IT spending slowdown (-15% across IT Services).",
+    ),
+    "Financial Services": (
+        "Financial Services -12% & RBI Tightening",
+        -0.12,
+        "Unexpected RBI rate hike and NIM compression (-12% Financial Services).",
+    ),
+}
+
 DEFAULT_STRESS_SCENARIOS: tuple[StressShock, ...] = (
     StressShock(
-        scenario_name="IT Services -15% Shock",
-        sector_shocks={"IT Services": -0.15},
-        description="Global enterprise IT spending slowdown (-15% across IT Services).",
+        scenario_name=_KNOWN_SECTOR_STRESS_DEFAULTS["IT Services"][0],
+        sector_shocks={"IT Services": _KNOWN_SECTOR_STRESS_DEFAULTS["IT Services"][1]},
+        description=_KNOWN_SECTOR_STRESS_DEFAULTS["IT Services"][2],
     ),
     StressShock(
-        scenario_name="Financial Services -12% & RBI Tightening",
-        sector_shocks={"Financial Services": -0.12},
-        description="Unexpected RBI rate hike and NIM compression (-12% Financial Services).",
+        scenario_name=_KNOWN_SECTOR_STRESS_DEFAULTS["Financial Services"][0],
+        sector_shocks={"Financial Services": _KNOWN_SECTOR_STRESS_DEFAULTS["Financial Services"][1]},
+        description=_KNOWN_SECTOR_STRESS_DEFAULTS["Financial Services"][2],
     ),
     StressShock(
         scenario_name="Broad Market -18% Risk-Off",
@@ -79,6 +94,7 @@ def run_stress_test(
     return StressTestResult(
         scenario_name=shock.scenario_name,
         sector_shocks=dict(shock.sector_shocks),
+        symbol_shocks=dict(shock.symbol_shocks),
         starting_nav=starting_nav,
         stressed_nav=stressed_nav,
         scenario_return_pct=scenario_return_pct,
@@ -115,20 +131,42 @@ def compute_holding_stress_breakdown(
 def run_default_stress_suite(
     portfolio: PortfolioState,
     config: PortfolioConfig,
+    *,
+    watchlist_sectors: Optional[list[str]] = None,
 ) -> list[StressTestResult]:
-    """Run the default Indian equity & macro stress suite on a portfolio snapshot."""
-    observed_sectors = {h.sector for h in portfolio.holdings}
-    broad_sectors = {"IT Services": -0.18, "Financial Services": -0.18}
-    for sector in sorted(observed_sectors):
-        broad_sectors.setdefault(sector, -0.18)
+    """Run dynamic per-sector and broad risk-off stress tests for the active portfolio/watchlist."""
+    observed_sectors: list[str] = []
+    for sec in watchlist_sectors or []:
+        if sec not in observed_sectors:
+            observed_sectors.append(sec)
+    for h in portfolio.holdings:
+        if h.sector not in observed_sectors:
+            observed_sectors.append(h.sector)
+    if not observed_sectors:
+        observed_sectors = ["IT Services", "Financial Services"]
 
-    scenarios = [
-        DEFAULT_STRESS_SCENARIOS[0],
-        DEFAULT_STRESS_SCENARIOS[1],
+    scenarios: list[StressShock] = []
+    for sector in observed_sectors:
+        if sector in _KNOWN_SECTOR_STRESS_DEFAULTS:
+            name, mag, desc = _KNOWN_SECTOR_STRESS_DEFAULTS[sector]
+        else:
+            name = f"{sector} -15% Shock"
+            mag = -0.15
+            desc = f"Sector downturn shock (-15% across {sector})."
+        scenarios.append(
+            StressShock(
+                scenario_name=name,
+                sector_shocks={sector: mag},
+                description=desc,
+            )
+        )
+
+    broad_sectors = {sector: -0.18 for sector in observed_sectors}
+    scenarios.append(
         StressShock(
-            scenario_name=DEFAULT_STRESS_SCENARIOS[2].scenario_name,
+            scenario_name="Broad Market -18% Risk-Off",
             sector_shocks=broad_sectors,
-            description=DEFAULT_STRESS_SCENARIOS[2].description,
-        ),
-    ]
+            description="Broad Indian equity market risk-off selloff (-18% across tracked sectors).",
+        )
+    )
     return [run_stress_test(portfolio, scenario, config) for scenario in scenarios]

@@ -4,48 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Optional
 
 from pydantic import Field
 
 from signal_desk.config import DeskSettings, get_settings
+from signal_desk.ingestion.verifier import (
+    DEFAULT_SIMILARITY_THRESHOLD,
+    _meaningful_tokens,
+    is_near_duplicate,
+    normalize_text_for_dedup,
+)
 from signal_desk.models import DeskModel, EvidenceRecord, MarketShockInput, SourceType
-
-_WIRE_PREFIX_RE = re.compile(
-    r"^\s*(update|breaking|alert|exclusive|reuters|pti|syndicated)\s*[:\-–]\s*",
-    re.IGNORECASE,
-)
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
-_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "for",
-        "from",
-        "has",
-        "have",
-        "in",
-        "is",
-        "its",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "to",
-        "was",
-        "were",
-        "will",
-        "with",
-    }
-)
 
 
 class MarketShockPreset(DeskModel):
@@ -61,26 +31,9 @@ class MarketShockPreset(DeskModel):
 
 def normalize_text_tokens(text: str) -> list[str]:
     """Normalize headline/body text into canonical tokens for syndicated deduplication."""
-    stripped = _WIRE_PREFIX_RE.sub("", text or "")
-    lowered = stripped.lower().replace("'s", " ")
-    alnum = _NON_ALNUM_RE.sub(" ", lowered)
-    return [tok for tok in alnum.split() if tok and tok not in _STOPWORDS]
-
-
-def _token_signature(record: EvidenceRecord) -> tuple[frozenset[str], str]:
-    combined = f"{record.title or ''} {record.excerpt}".strip()
-    tokens = normalize_text_tokens(combined)
-    canonical_str = " ".join(tokens)
-    return frozenset(tokens), canonical_str
-
-
-def _jaccard_similarity(a: frozenset[str], b: frozenset[str]) -> float:
-    if not a or not b:
-        return 0.0
-    union_len = len(a | b)
-    if union_len == 0:
-        return 0.0
-    return len(a & b) / union_len
+    norm = normalize_text_for_dedup(text)
+    meaningful = _meaningful_tokens(norm)
+    return [tok for tok in norm.split() if tok in meaningful]
 
 
 def _same_entity_bucket(a: EvidenceRecord, b: EvidenceRecord) -> bool:
@@ -99,24 +52,29 @@ def _make_dedup_group_id(canonical_text: str, symbol_or_scope: Optional[str]) ->
 def deduplicate_evidence_records(
     records: list[EvidenceRecord],
     *,
-    similarity_threshold: float = 0.70,
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
 ) -> list[EvidenceRecord]:
     """Group syndicated near-duplicate EvidenceRecords under a shared dedup_group_id."""
     if not records:
         return []
 
-    clusters: list[tuple[EvidenceRecord, frozenset[str], str]] = []
+    clusters: list[tuple[EvidenceRecord, str]] = []
     deduped: list[EvidenceRecord] = []
 
     for rec in records:
-        tokens, canonical_str = _token_signature(rec)
+        combined = f"{rec.title or ''} {rec.excerpt}".strip()
+        canonical_str = " ".join(normalize_text_tokens(combined))
         matched_group_id: Optional[str] = None
 
-        for anchor_rec, anchor_tokens, anchor_canonical in clusters:
+        for anchor_rec, anchor_combined in clusters:
             if not _same_entity_bucket(rec, anchor_rec):
                 continue
-            if canonical_str == anchor_canonical or (
-                _jaccard_similarity(tokens, anchor_tokens) >= similarity_threshold
+            if is_near_duplicate(
+                combined,
+                anchor_combined,
+                hash_a=rec.content_hash,
+                hash_b=anchor_rec.content_hash,
+                similarity_threshold=similarity_threshold,
             ):
                 matched_group_id = anchor_rec.dedup_group_id
                 break
@@ -127,7 +85,7 @@ def deduplicate_evidence_records(
                 rec.symbol or rec.scope,
             )
             updated = rec.model_copy(update={"dedup_group_id": group_id})
-            clusters.append((updated, tokens, canonical_str))
+            clusters.append((updated, combined))
             deduped.append(updated)
         else:
             deduped.append(rec.model_copy(update={"dedup_group_id": matched_group_id}))
@@ -138,7 +96,7 @@ def deduplicate_evidence_records(
 def count_unique_sources(
     records: list[EvidenceRecord],
     *,
-    similarity_threshold: float = 0.70,
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
 ) -> int:
     """Count unique underlying evidence groups after collapsing syndicated duplicates."""
     grouped = deduplicate_evidence_records(records, similarity_threshold=similarity_threshold)

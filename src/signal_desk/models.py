@@ -548,6 +548,7 @@ class StressTestResult(DeskModel):
 
     scenario_name: str = Field(min_length=1)
     sector_shocks: dict[str, float] = Field(default_factory=dict)
+    symbol_shocks: dict[str, float] = Field(default_factory=dict)
     starting_nav: float = Field(ge=0.0)
     stressed_nav: float = Field(ge=0.0)
     scenario_return_pct: float

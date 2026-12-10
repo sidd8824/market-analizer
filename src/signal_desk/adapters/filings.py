@@ -5,19 +5,23 @@ from __future__ import annotations
 import io
 import json
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Optional, Union
-from urllib.parse import urljoin, urlparse
+from typing import Any, Iterator, Optional, Union
+from urllib.parse import urljoin
 
 import httpx
 from pypdf import PdfReader
 
 from signal_desk.config import TRUSTED_PRIMARY_DOMAINS, DeskSettings, get_settings
+from signal_desk.ingestion.verifier import (
+    classify_evidence_freshness,
+    is_trusted_domain,
+)
 from signal_desk.models import (
     EvidenceLocator,
     EvidenceRecord,
     FactItem,
-    FreshnessStatus,
     SourceType,
     VerificationStatus,
 )
@@ -43,19 +47,8 @@ def is_allowlisted_url(
     """Return True only when url uses HTTPS and matches an allowlisted domain."""
     if not url or not isinstance(url, str):
         return False
-    parsed = urlparse(url.strip())
-    if parsed.scheme.lower() != "https":
-        return False
-    if parsed.username or parsed.password:
-        return False
-    hostname = (parsed.hostname or "").lower().rstrip(".")
-    if not hostname:
-        return False
-    for domain in allowlist:
-        clean_domain = domain.lower().lstrip(".")
-        if hostname == clean_domain or hostname.endswith(f".{clean_domain}"):
-            return True
-    return False
+    trusted, _ = is_trusted_domain(url, trusted_domains=allowlist)
+    return trusted
 
 
 def sanitize_extracted_text(text: str) -> str:
@@ -78,6 +71,52 @@ def _resolve_allowlisted_redirect(
     return next_url
 
 
+@contextmanager
+def _open_allowlisted_response(
+    url: str,
+    *,
+    allowlist: tuple[str, ...],
+    headers: dict[str, str],
+    timeout_s: float,
+    client: httpx.Client,
+    params: Optional[dict[str, Any]] = None,
+    max_redirects: int = 5,
+) -> Iterator[httpx.Response]:
+    """Stream a GET verifying initial, every redirect hop, and final URL against allowlist."""
+    current_url = url
+    current_params = params
+    for _ in range(max_redirects + 1):
+        if not is_allowlisted_url(current_url, allowlist):
+            raise UntrustedSourceError(
+                f"URL is not on trusted domain allowlist: {current_url}"
+            )
+        with client.stream(
+            "GET",
+            current_url,
+            params=current_params,
+            headers=headers,
+            timeout=timeout_s,
+            follow_redirects=False,
+        ) as resp:
+            current_params = None
+            if resp.is_redirect:
+                location = resp.headers.get("location")
+                if not location:
+                    raise UntrustedSourceError(
+                        f"Redirect response missing Location header for {current_url}"
+                    )
+                current_url = _resolve_allowlisted_redirect(current_url, location, allowlist)
+                continue
+            if not is_allowlisted_url(str(resp.url), allowlist):
+                raise UntrustedSourceError(
+                    f"Final response URL is not on trusted domain allowlist: {resp.url}"
+                )
+            resp.raise_for_status()
+            yield resp
+            return
+    raise UntrustedSourceError(f"Exceeded max_redirects ({max_redirects}) for {url}")
+
+
 def safe_allowlisted_get(
     url: str,
     *,
@@ -89,36 +128,17 @@ def safe_allowlisted_get(
     max_redirects: int = 5,
 ) -> httpx.Response:
     """Perform a GET verifying initial, every redirect hop, and final URL against allowlist."""
-    current_url = url
-    current_params = params
-    for _ in range(max_redirects + 1):
-        if not is_allowlisted_url(current_url, allowlist):
-            raise UntrustedSourceError(
-                f"URL is not on trusted domain allowlist: {current_url}"
-            )
-        resp = client.get(
-            current_url,
-            params=current_params,
-            headers=headers,
-            timeout=timeout_s,
-            follow_redirects=False,
-        )
-        current_params = None
-        if resp.is_redirect:
-            location = resp.headers.get("location")
-            if not location:
-                raise UntrustedSourceError(
-                    f"Redirect response missing Location header for {current_url}"
-                )
-            current_url = _resolve_allowlisted_redirect(current_url, location, allowlist)
-            continue
-        if not is_allowlisted_url(str(resp.url), allowlist):
-            raise UntrustedSourceError(
-                f"Final response URL is not on trusted domain allowlist: {resp.url}"
-            )
-        resp.raise_for_status()
+    with _open_allowlisted_response(
+        url,
+        allowlist=allowlist,
+        headers=headers,
+        timeout_s=timeout_s,
+        client=client,
+        params=params,
+        max_redirects=max_redirects,
+    ) as resp:
+        resp.read()
         return resp
-    raise UntrustedSourceError(f"Exceeded max_redirects ({max_redirects}) for {url}")
 
 
 def _download_bounded_bytes(
@@ -131,57 +151,33 @@ def _download_bounded_bytes(
     client: Optional[httpx.Client],
     max_redirects: int = 5,
 ) -> bytes:
-    if not is_allowlisted_url(url, allowlist):
-        raise UntrustedSourceError(f"URL is not on trusted domain allowlist: {url}")
-
     headers = {"User-Agent": user_agent}
     owns_client = client is None
     http_client = client or httpx.Client(headers=headers, timeout=timeout_s, follow_redirects=False)
     try:
-        current_url = url
-        for _ in range(max_redirects + 1):
-            if not is_allowlisted_url(current_url, allowlist):
-                raise UntrustedSourceError(
-                    f"URL is not on trusted domain allowlist: {current_url}"
+        with _open_allowlisted_response(
+            url,
+            allowlist=allowlist,
+            headers=headers,
+            timeout_s=timeout_s,
+            client=http_client,
+            max_redirects=max_redirects,
+        ) as resp:
+            content_length = resp.headers.get("content-length")
+            if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                raise PayloadBoundsError(
+                    f"PDF Content-Length ({content_length}) exceeds max_bytes={max_bytes}"
                 )
-            with http_client.stream(
-                "GET",
-                current_url,
-                headers=headers,
-                timeout=timeout_s,
-                follow_redirects=False,
-            ) as resp:
-                if resp.is_redirect:
-                    location = resp.headers.get("location")
-                    if not location:
-                        raise UntrustedSourceError(
-                            f"Redirect response missing Location header for {current_url}"
-                        )
-                    current_url = _resolve_allowlisted_redirect(
-                        current_url, location, allowlist
-                    )
-                    continue
-                if not is_allowlisted_url(str(resp.url), allowlist):
-                    raise UntrustedSourceError(
-                        f"Final response URL is not on trusted domain allowlist: {resp.url}"
-                    )
-                resp.raise_for_status()
-                content_length = resp.headers.get("content-length")
-                if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
                     raise PayloadBoundsError(
-                        f"PDF Content-Length ({content_length}) exceeds max_bytes={max_bytes}"
+                        f"Downloaded PDF exceeds max_bytes={max_bytes} limit"
                     )
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in resp.iter_bytes():
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise PayloadBoundsError(
-                            f"Downloaded PDF exceeds max_bytes={max_bytes} limit"
-                        )
-                    chunks.append(chunk)
-                return b"".join(chunks)
-        raise UntrustedSourceError(f"Exceeded max_redirects ({max_redirects}) for {url}")
+                chunks.append(chunk)
+            return b"".join(chunks)
     finally:
         if owns_client:
             http_client.close()
@@ -280,14 +276,19 @@ def fetch_live_nse_announcements(
     max_items: int = 5,
     timeout_s: Optional[float] = None,
     client: Optional[httpx.Client] = None,
-    allowlist: tuple[str, ...] = TRUSTED_PRIMARY_DOMAINS,
+    allowlist: Optional[tuple[str, ...]] = None,
     extract_pdf: bool = False,
     max_bytes: int = 2_000_000,
     max_pages: int = 5,
+    now: Optional[datetime] = None,
+    stale_after_hours: Optional[float] = None,
 ) -> list[EvidenceRecord]:
     """Fetch live corporate announcements for an NSE symbol using session cookies."""
     cfg = settings or get_settings()
+    effective_allowlist = allowlist if allowlist is not None else cfg.trusted_primary_domains
     effective_timeout = timeout_s if timeout_s is not None else cfg.http_timeout_s
+    effective_stale = stale_after_hours if stale_after_hours is not None else cfg.stale_after_hours
+    ref_now = now or datetime.now(timezone.utc)
     clean_symbol = symbol.strip().upper().replace(".NS", "")
     headers = {"User-Agent": f"Mozilla/5.0 ({cfg.user_agent})"}
 
@@ -298,21 +299,20 @@ def fetch_live_nse_announcements(
     try:
         safe_allowlisted_get(
             NSE_HOME_URL,
-            allowlist=allowlist,
+            allowlist=effective_allowlist,
             headers=headers,
             timeout_s=effective_timeout,
             client=http_client,
         )
         resp = safe_allowlisted_get(
             NSE_ANNOUNCEMENTS_URL,
-            allowlist=allowlist,
+            allowlist=effective_allowlist,
             params={"index": "equities", "symbol": clean_symbol},
             headers={**headers, "Referer": NSE_HOME_URL},
             timeout_s=effective_timeout,
             client=http_client,
         )
         items: list[dict[str, Any]] = resp.json()
-        now = datetime.now(timezone.utc)
 
         for idx, item in enumerate(items[:max_items]):
             attachment_url = (item.get("attchmntFile") or "").strip()
@@ -322,7 +322,7 @@ def fetch_live_nse_announcements(
             seq_id = str(item.get("seq_id") or idx)
 
             url = attachment_url or f"{NSE_ANNOUNCEMENTS_URL}?index=equities&symbol={clean_symbol}"
-            trusted = is_allowlisted_url(url, allowlist)
+            trusted = is_allowlisted_url(url, effective_allowlist)
             verification = (
                 VerificationStatus.VERIFIED if trusted else VerificationStatus.PENDING_VERIFICATION
             )
@@ -339,7 +339,7 @@ def fetch_live_nse_announcements(
                         url,
                         max_bytes=max_bytes,
                         max_pages=max_pages,
-                        allowlist=allowlist,
+                        allowlist=effective_allowlist,
                         timeout_s=effective_timeout,
                         user_agent=headers["User-Agent"],
                         client=http_client,
@@ -348,6 +348,12 @@ def fetch_live_nse_announcements(
                         excerpt = f"{summary} | PDF Excerpt: {pdf_text[:600]}"
                 except (UntrustedSourceError, PayloadBoundsError, httpx.HTTPError, ValueError):
                     reasons.append("PDF_EXTRACTION_SKIPPED")
+
+            freshness = classify_evidence_freshness(
+                published_at,
+                now=ref_now,
+                stale_after_hours=effective_stale,
+            )
 
             records.append(
                 EvidenceRecord(
@@ -358,7 +364,7 @@ def fetch_live_nse_announcements(
                     scope=item.get("smIndustry") or None,
                     canonical_url=url,
                     published_at=published_at,
-                    retrieved_at=now,
+                    retrieved_at=ref_now,
                     locator=EvidenceLocator(
                         page=1 if extract_pdf else None,
                         section=subject,
@@ -367,7 +373,7 @@ def fetch_live_nse_announcements(
                     title=subject,
                     excerpt=excerpt,
                     verification_status=verification,
-                    freshness_status=FreshnessStatus.FRESH,
+                    freshness_status=freshness,
                     reason_codes=reasons,
                     is_synthetic=False,
                 )

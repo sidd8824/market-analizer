@@ -52,7 +52,7 @@ def mode_from_label(label: str) -> RunMode:
 
 
 def _init_defaults(settings: DeskSettings) -> None:
-    default_sym = settings.watchlist.symbols[0] if settings.watchlist.symbols else "TCS"
+    default_sym = settings.watchlist.symbols[0] if settings.watchlist.symbols else ""
     defaults: dict[str, Any] = {
         KEY_MODE: settings.mode.value,
         KEY_SYMBOL: default_sym,
@@ -77,11 +77,11 @@ def _init_defaults(settings: DeskSettings) -> None:
 
 
 def ensure_session_initialized(settings: Optional[DeskSettings] = None) -> DeskPipelineResult | None:
-    """Initialize per-session defaults and run offline fixture baseline once if needed."""
+    """Initialize per-session defaults and run configured mode baseline once if needed."""
     cfg = settings or get_settings()
     _init_defaults(cfg)
     if KEY_RESULT not in st.session_state or st.session_state[KEY_RESULT] is None:
-        return run_analysis_into_session(RunMode.FIXTURE, settings=cfg)
+        return run_analysis_into_session(cfg.mode, settings=cfg)
     return st.session_state[KEY_RESULT]
 
 
@@ -161,9 +161,11 @@ def submit_shock_into_session(
         st.session_state[KEY_LAST_SHOCK_ERROR] = msg
         return None, msg
 
-    if len(cleaned_text) > MAX_SHOCK_INPUT_CHARS:
+    cfg = settings or get_settings()
+    max_chars = cfg.max_shock_input_chars
+    if len(cleaned_text) > max_chars:
         msg = (
-            f"Submission exceeds the {MAX_SHOCK_INPUT_CHARS}-character safety cap "
+            f"Submission exceeds the {max_chars}-character safety cap "
             f"({len(cleaned_text)} characters entered)."
         )
         st.session_state[KEY_LAST_SHOCK_ERROR] = msg
@@ -179,7 +181,8 @@ def submit_shock_into_session(
         if not symbol_choice or symbol_choice.startswith("(Auto")
         else symbol_choice.strip().upper()
     )
-    active_symbol = st.session_state.get(KEY_SYMBOL) or "TCS"
+    fallback_sym = result.bundle.watchlist[0].symbol if result.bundle.watchlist else None
+    active_symbol = st.session_state.get(KEY_SYMBOL) or fallback_sym
 
     shock_input = MarketShockInput(
         headline_or_text=cleaned_text,

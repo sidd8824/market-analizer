@@ -15,17 +15,14 @@ from signal_desk.models import (
     FactItem,
     JudgeSynthesis,
     VerificationStatus,
+    WatchlistConfig,
 )
 
 # Matches numbers including Indian/international comma grouping, allowing sentence-ending periods
 _NUMBER_TOKEN_RE = re.compile(r"(?<!\d\.)(?<![A-Za-z0-9.])[-+]?\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9]|\.\d)")
-_DATE_OR_CODE_STRIP_RE = re.compile(
-    r"(?i)(?:\b(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}|20\d{2}[-/]\d{2,4})\b|"
-    r"\bq[1-4]\b|\bfy\s*\d{2,4}\b|\bnifty\s*50\b|\b(?:p|page)\.?\s*\d+\b|"
-    r"\b(?:1st|2nd|3rd|\d+th)\b|\b20\d{2}\b|\bnext\s+20\s+(?:trading\s+)?sessions?\b|"
-    r"\b20[-\s]+trading[-\s]+sessions?\b)"
-)
+_CURRENCY_ATTACHED_RE = re.compile(r"(?i)(?:₹|\b(?:rs\.?|inr))(?=\d)")
 _WORD_RE = re.compile(r"[a-z0-9]{2,}")
+_CORP_SUFFIX_RE = re.compile(r"\b(?:limited|ltd|inc|corp|corporation|pvt|private|plc)\b\.?", re.IGNORECASE)
 
 _STOPWORDS = frozenset(
     {
@@ -118,11 +115,48 @@ _STOPWORDS = frozenset(
     }
 )
 
-_ENTITY_ALIASES: dict[str, tuple[str, ...]] = {
+_DEFAULT_ENTITY_ALIASES: dict[str, tuple[str, ...]] = {
     "TCS": ("tcs", "tata consultancy services"),
     "INFY": ("infy", "infosys"),
     "HDFCBANK": ("hdfcbank", "hdfc bank"),
 }
+
+
+def build_entity_aliases(watchlist: Optional[WatchlistConfig] = None) -> dict[str, tuple[str, ...]]:
+    """Build normalized entity alias map from WatchlistConfig or fallback defaults."""
+    if watchlist is None:
+        return dict(_DEFAULT_ENTITY_ALIASES)
+    aliases: dict[str, tuple[str, ...]] = {}
+    for asset in watchlist.equities:
+        sym_upper = asset.symbol.upper()
+        candidates = [asset.symbol.lower()]
+        stripped_name = " ".join(_CORP_SUFFIX_RE.sub("", asset.name).split()).strip().lower()
+        if stripped_name and stripped_name not in candidates:
+            candidates.append(stripped_name)
+        full_name = asset.name.strip().lower()
+        if full_name and full_name not in candidates:
+            candidates.append(full_name)
+        if sym_upper in _DEFAULT_ENTITY_ALIASES:
+            for extra in _DEFAULT_ENTITY_ALIASES[sym_upper]:
+                if extra not in candidates:
+                    candidates.append(extra)
+        aliases[sym_upper] = tuple(candidates)
+    return aliases
+
+
+def _build_date_or_code_strip_re(
+    horizon_sessions: int = 20,
+    benchmark_name: str = "NIFTY 50",
+) -> re.Pattern[str]:
+    h = max(1, int(horizon_sessions))
+    bench_tokens = [re.escape(part) for part in benchmark_name.strip().split() if part]
+    bench_pat = r"\b" + r"\s*".join(bench_tokens) + r"\b" if bench_tokens else r"\bnifty\s*50\b"
+    return re.compile(
+        rf"(?i)(?:\b(?:20\d{{2}}[-/]\d{{1,2}}[-/]\d{{1,2}}|20\d{{2}}[-/]\d{{2,4}})\b|"
+        rf"\bq[1-4]\b|\bfy\s*\d{{2,4}}\b|{bench_pat}|\bnifty\s*50\b|\b(?:p|page)\.?\s*\d+\b|"
+        rf"\b(?:1st|2nd|3rd|\d+th)\b|\b20\d{{2}}\b|\bnext\s+{h}\s+(?:trading\s+)?sessions?\b|"
+        rf"\b{h}[-\s]+(?:trading[-\s]+)?sessions?\b|\bT\+{h}\b)"
+    )
 
 _OPPOSITE_DIRECTIONS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (
@@ -168,11 +202,12 @@ def _normalize_verified_map(
 
 
 def extract_numbers_from_text(text: str) -> list[float]:
-    """Extract all finite numeric values from text, normalizing comma grouping."""
+    """Extract all finite numeric values from text, preserving sign and normalizing commas."""
     if not text:
         return []
+    normalized = _CURRENCY_ATTACHED_RE.sub(" ", text)
     values: list[float] = []
-    for match in _NUMBER_TOKEN_RE.finditer(text):
+    for match in _NUMBER_TOKEN_RE.finditer(normalized):
         raw = match.group(0).replace(",", "")
         try:
             num = float(raw)
@@ -180,9 +215,6 @@ def extract_numbers_from_text(text: str) -> list[float]:
             continue
         if math.isfinite(num):
             values.append(num)
-            # If preceded by an explicit sign on a non-hyphenated number, also retain magnitude
-            if raw.startswith(("+", "-")):
-                values.append(abs(num))
     return values
 
 
@@ -193,10 +225,9 @@ def _parse_single_cited_number(val: Union[float, int, str]) -> Optional[float]:
     if isinstance(val, (int, float)):
         num = float(val)
         return num if math.isfinite(num) else None
-    text = str(val).strip()
+    text = _CURRENCY_ATTACHED_RE.sub(" ", str(val).strip())
     if not text:
         return None
-    # Strip common currency/unit suffixes/prefixes for parsing
     matches = _NUMBER_TOKEN_RE.findall(text)
     if len(matches) != 1:
         # Fail closed on missing or ambiguous multi-number cited strings (e.g. "100-200")
@@ -220,7 +251,6 @@ def _collect_evidence_numbers(evidence: EvidenceRecord, linked_facts: list[FactI
             val = float(fact.value)
             if math.isfinite(val):
                 nums.append(val)
-                nums.append(abs(val))
         else:
             nums.extend(extract_numbers_from_text(str(fact.value)))
     return nums
@@ -241,14 +271,56 @@ def _content_tokens(text: str) -> set[str]:
     }
 
 
+def _check_entity_and_direction(
+    claim_text: str,
+    corpus_lower: str,
+    *,
+    subject_symbol: Optional[str],
+    entity_aliases: dict[str, tuple[str, ...]],
+    context_label: str,
+) -> list[str]:
+    issues: list[str] = []
+    claim_lower = claim_text.lower()
+
+    if subject_symbol and subject_symbol.upper() in entity_aliases:
+        ev_sym = subject_symbol.upper()
+        for other_sym, aliases in entity_aliases.items():
+            if other_sym == ev_sym:
+                continue
+            if any(re.search(rf"\b{re.escape(alias)}\b", claim_lower) for alias in aliases):
+                if not any(re.search(rf"\b{re.escape(alias)}\b", corpus_lower) for alias in aliases):
+                    issues.append(
+                        f"ENTITY_CONTRADICTION: {context_label} references '{other_sym}' not present in cited evidence"
+                    )
+
+    claim_words = set(_WORD_RE.findall(claim_lower))
+    corpus_words = set(_WORD_RE.findall(corpus_lower))
+    for pos_words, neg_words in _OPPOSITE_DIRECTIONS:
+        claim_pos = claim_words & pos_words
+        claim_neg = claim_words & neg_words
+        corp_pos = corpus_words & pos_words
+        corp_neg = corpus_words & neg_words
+        if claim_pos and corp_neg and not (claim_pos & corpus_words):
+            issues.append(
+                f"DIRECTION_CONTRADICTION: {context_label} uses {sorted(claim_pos)} while evidence states {sorted(corp_neg)}"
+            )
+        if claim_neg and corp_pos and not (claim_neg & corpus_words):
+            issues.append(
+                f"DIRECTION_CONTRADICTION: {context_label} uses {sorted(claim_neg)} while evidence states {sorted(corp_pos)}"
+            )
+    return issues
+
+
 def check_claim_entailment(
     claim_text: str,
     evidence: EvidenceRecord,
     facts: list[FactItem] | None = None,
+    *,
+    watchlist: Optional[WatchlistConfig] = None,
+    horizon_sessions: int = 20,
+    benchmark_name: str = "NIFTY 50",
 ) -> tuple[bool, list[str]]:
     """Advisory deterministic entailment check; fails closed on contradiction or low overlap."""
-    issues: list[str] = []
-    claim_lower = claim_text.lower()
     linked_facts = [f for f in (facts or []) if f.evidence_id == evidence.evidence_id]
 
     corpus_parts = [evidence.excerpt]
@@ -266,37 +338,18 @@ def check_claim_entailment(
     corpus = " ".join(corpus_parts)
     corpus_lower = corpus.lower()
 
-    # 1. Watchlist entity contradiction check
-    if evidence.symbol and evidence.symbol.upper() in _ENTITY_ALIASES:
-        ev_sym = evidence.symbol.upper()
-        for other_sym, aliases in _ENTITY_ALIASES.items():
-            if other_sym == ev_sym:
-                continue
-            if any(re.search(rf"\b{re.escape(alias)}\b", claim_lower) for alias in aliases):
-                if not any(re.search(rf"\b{re.escape(alias)}\b", corpus_lower) for alias in aliases):
-                    issues.append(
-                        f"ENTITY_CONTRADICTION: claim references '{other_sym}' not present in evidence '{evidence.evidence_id}'"
-                    )
+    entity_aliases = build_entity_aliases(watchlist)
+    issues = _check_entity_and_direction(
+        claim_text,
+        corpus_lower,
+        subject_symbol=evidence.symbol,
+        entity_aliases=entity_aliases,
+        context_label=f"claim for '{evidence.evidence_id}'",
+    )
 
-    # 2. Direction / polarity contradiction check
-    claim_words = set(_WORD_RE.findall(claim_lower))
-    corpus_words = set(_WORD_RE.findall(corpus_lower))
-    for pos_words, neg_words in _OPPOSITE_DIRECTIONS:
-        claim_pos = claim_words & pos_words
-        claim_neg = claim_words & neg_words
-        corp_pos = corpus_words & pos_words
-        corp_neg = corpus_words & neg_words
-        if claim_pos and corp_neg and not (claim_pos & corpus_words):
-            issues.append(
-                f"DIRECTION_CONTRADICTION: claim uses {sorted(claim_pos)} while evidence states {sorted(corp_neg)}"
-            )
-        if claim_neg and corp_pos and not (claim_neg & corpus_words):
-            issues.append(
-                f"DIRECTION_CONTRADICTION: claim uses {sorted(claim_neg)} while evidence states {sorted(corp_pos)}"
-            )
-
-    # 3. Standalone numeric claim check (strip dates/quarter/index tokens first)
-    stripped_claim = _DATE_OR_CODE_STRIP_RE.sub(" ", claim_text)
+    # 3. Standalone numeric claim check (strip dates/quarter/index/horizon tokens first)
+    strip_re = _build_date_or_code_strip_re(horizon_sessions=horizon_sessions, benchmark_name=benchmark_name)
+    stripped_claim = strip_re.sub(" ", claim_text)
     claim_nums = extract_numbers_from_text(stripped_claim)
     ev_nums = _collect_evidence_numbers(evidence, linked_facts)
     for num in claim_nums:
@@ -327,6 +380,9 @@ def validate_citations(
     facts: list[FactItem],
     *,
     strict_entailment: bool = False,
+    watchlist: Optional[WatchlistConfig] = None,
+    horizon_sessions: int = 20,
+    benchmark_name: str = "NIFTY 50",
 ) -> CitationValidationResult:
     """Validate citation IDs and cited numeric values against verified evidence & facts."""
     verified_map = _normalize_verified_map(verified_evidence)
@@ -366,7 +422,14 @@ def validate_citations(
             rejected_citations.append(citation)
             continue
 
-        entailed, ent_issues = check_claim_entailment(citation.claim_text, ev, linked_facts)
+        entailed, ent_issues = check_claim_entailment(
+            citation.claim_text,
+            ev,
+            linked_facts,
+            watchlist=watchlist,
+            horizon_sessions=horizon_sessions,
+            benchmark_name=benchmark_name,
+        )
         if not entailed:
             prefixed = [f"Citation[{idx}] ({ev.evidence_id}): {issue}" for issue in ent_issues]
             has_numeric_issue = any("CLAIM_NUMERIC_UNSUPPORTED" in issue for issue in ent_issues)
@@ -393,8 +456,12 @@ def validate_synthesis_citations(
     synthesis: JudgeSynthesis,
     verified_evidence: dict[str, EvidenceRecord] | Iterable[EvidenceRecord],
     facts: list[FactItem],
+    *,
+    watchlist: Optional[WatchlistConfig] = None,
+    horizon_sessions: int = 20,
+    benchmark_name: str = "NIFTY 50",
 ) -> tuple[bool, list[str]]:
-    """Re-validate that final JudgeSynthesis cites only verified evidence & grounded numbers."""
+    """Re-validate that final JudgeSynthesis cites only verified evidence & grounded claims."""
     verified_map = _normalize_verified_map(verified_evidence)
     issues: list[str] = []
 
@@ -414,22 +481,61 @@ def validate_synthesis_citations(
         return False, issues
 
     all_numbers: list[float] = []
+    corpus_parts: list[str] = []
     for rec in linked_records:
         rec_facts = [f for f in facts if f.evidence_id == rec.evidence_id]
         all_numbers.extend(_collect_evidence_numbers(rec, rec_facts))
+        corpus_parts.append(rec.excerpt)
+        if rec.title:
+            corpus_parts.append(rec.title)
+        if rec.symbol:
+            corpus_parts.append(rec.symbol)
+        for fact in rec_facts:
+            corpus_parts.extend([fact.metric.replace("_", " "), fact.period])
+    corpus_lower = " ".join(corpus_parts).lower()
 
-    fields_to_check = (
+    strip_re = _build_date_or_code_strip_re(horizon_sessions=horizon_sessions, benchmark_name=benchmark_name)
+    numeric_fields: list[tuple[str, str]] = [
         ("strongest_bull", synthesis.strongest_bull),
         ("strongest_bear", synthesis.strongest_bear),
         ("plain_language_thesis", synthesis.plain_language_thesis),
         ("top_risk", synthesis.top_risk),
-    )
-    for field_name, text in fields_to_check:
-        cleaned = _DATE_OR_CODE_STRIP_RE.sub(" ", text)
+    ]
+    for idx, item in enumerate(synthesis.resolved_disagreements):
+        numeric_fields.append((f"resolved_disagreements[{idx}]", item))
+    for idx, item in enumerate(synthesis.open_uncertainties):
+        numeric_fields.append((f"open_uncertainties[{idx}]", item))
+    for idx, item in enumerate(synthesis.change_triggers):
+        numeric_fields.append((f"change_triggers[{idx}]", item))
+
+    for field_name, text in numeric_fields:
+        cleaned = strip_re.sub(" ", text)
         for num in extract_numbers_from_text(cleaned):
             if not _number_matches_any(num, all_numbers):
                 issues.append(
                     f"Synthesis numeric mismatch in {field_name}: {num:g} not grounded in cited evidence {synthesis.evidence_ids}."
                 )
+
+    entity_aliases = build_entity_aliases(watchlist)
+    factual_fields: list[tuple[str, str]] = [
+        ("strongest_bull", synthesis.strongest_bull),
+        ("strongest_bear", synthesis.strongest_bear),
+        ("plain_language_thesis", synthesis.plain_language_thesis),
+        ("top_risk", synthesis.top_risk),
+        *[
+            (f"resolved_disagreements[{idx}]", item)
+            for idx, item in enumerate(synthesis.resolved_disagreements)
+        ],
+    ]
+    for field_name, text in factual_fields:
+        issues.extend(
+            _check_entity_and_direction(
+                text,
+                corpus_lower,
+                subject_symbol=synthesis.symbol,
+                entity_aliases=entity_aliases,
+                context_label=f"synthesis.{field_name}",
+            )
+        )
 
     return len(issues) == 0, issues

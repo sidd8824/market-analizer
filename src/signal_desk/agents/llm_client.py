@@ -16,7 +16,6 @@ T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_MAX_CALLS = 12
 DEFAULT_MAX_INPUT_CHARS = 12_000
-DEFAULT_MAX_TIMEOUT_S = 15.0
 
 
 class DeskLLMClient:
@@ -26,14 +25,16 @@ class DeskLLMClient:
         self,
         settings: DeskSettings,
         *,
-        max_calls: int = DEFAULT_MAX_CALLS,
-        max_input_chars: int = DEFAULT_MAX_INPUT_CHARS,
+        max_calls: Optional[int] = None,
+        max_input_chars: Optional[int] = None,
         timeout_s: Optional[float] = None,
     ) -> None:
         self.settings = settings
-        self.max_calls = max(1, max_calls)
-        self.max_input_chars = max(500, max_input_chars)
-        self.timeout_s = min(float(timeout_s or settings.http_timeout_s), DEFAULT_MAX_TIMEOUT_S)
+        effective_calls = max_calls if max_calls is not None else settings.llm_max_calls
+        effective_chars = max_input_chars if max_input_chars is not None else settings.llm_max_input_chars
+        self.max_calls = max(1, effective_calls)
+        self.max_input_chars = max(500, effective_chars)
+        self.timeout_s = max(0.1, float(timeout_s if timeout_s is not None else settings.http_timeout_s))
 
         self._lock = threading.Lock()
         self._call_count = 0
