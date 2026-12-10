@@ -73,6 +73,7 @@ TRUSTED_PRIMARY_DOMAINS: tuple[str, ...] = (
     "nseindia.com",
     "nseindia.in",
     "nsearchives.nseindia.com",
+    "nsearchives.nseindia.in",
     "bseindia.com",
     "sebi.gov.in",
     "data.sec.gov",
