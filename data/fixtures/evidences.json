@@ -1,0 +1,347 @@
+[
+  {
+    "evidence_id": "ev-rbi-mpc-2026-12-04",
+    "publisher": "Reserve Bank of India",
+    "source_type": "macro_release",
+    "symbol": null,
+    "scope": "MACRO_IN",
+    "canonical_url": "https://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116",
+    "published_at": "2026-12-04T04:30:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Monetary Policy Decisions & Domestic Outlook",
+      "table": null,
+      "row": "Paragraphs 2, 5, 6, 7",
+      "note": "RBI Press Release 2026-2027/1638"
+    },
+    "title": "Monetary Policy Statement, 2026-27 Resolution of the Monetary Policy Committee December 2 to 4, 2026 (Press Release 2026-2027/1638)",
+    "excerpt": "2. After a detailed assessment of the evolving macroeconomic and financial developments and the outlook, the MPC voted to increase the policy repo rate under the liquidity adjustment facility (LAF) by 50 bps to 6.00 per cent. Consequently, the standing deposit facility (SDF) rate stands adjusted at 5.75 per cent and the marginal standing facility (MSF) rate and the Bank Rate at 6.25 per cent. The MPC also decided to retain the stance of calibrated tightening. Taking all these factors into consideration, real GDP growth for 2026-27 is projected at 7.5 per cent, Q3 at 7.5 per cent and Q4 at 7.1 per cent. Headline CPI inflation increased from 5.5 per cent in September to 6.1 per cent in October, exceeding the upper tolerance level for the first time in two years. CPI inflation for 2026-27 is projected to be 5.3 per cent with Q3 at 6.3 per cent; and Q4 at 6.1 per cent.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_RBI",
+      "PRIMARY_MACRO_RELEASE"
+    ],
+    "dedup_group_id": "dedup-rbi-mpc-2026-12-04",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-tcs-q2fy27-results",
+    "publisher": "NSE India / Tata Consultancy Services Limited",
+    "source_type": "filing",
+    "symbol": "TCS",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/TCS_CORPCS_08102026153124_Post_BM_SE_Letter_fin.pdf",
+    "published_at": "2026-10-08T10:10:12+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 8,
+      "section": "Audited Consolidated Interim Statement of Financial Results",
+      "table": "Three months ended September 30, 2026 (INR crore)",
+      "row": "Revenue from operations, Profit for the period, EPS, Dividend",
+      "note": "Ref TCS/BM/100/SE/2026-27 (p.1 & p.8)"
+    },
+    "title": "TCS Q2 FY27 Audited Consolidated Financial Results & Second Interim Dividend (Quarter ended September 30, 2026)",
+    "excerpt": "TATA CONSULTANCY SERVICES LIMITED Audited Consolidated Interim Statement of Financial Results for the three months ended September 30, 2026 (INR crore): Revenue from operations 73,188 (June 30, 2026: 72,275; September 30, 2025: 65,799); Total income 74,525; Profit before tax 18,638; Profit for the period 13,934 (attributable to Shareholders of the Company: 13,884); Basic and diluted Earnings per equity share: INR 38.37. At the Board Meeting held on October 8, 2026, the Directors declared a second interim dividend of INR 12.00 per equity share of face value INR 1 each.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "AUDITED_QUARTERLY_FILING"
+    ],
+    "dedup_group_id": "dedup-tcs-q2fy27-results",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-tcs-nse-2026-12-09-bis",
+    "publisher": "NSE India / Tata Consultancy Services Limited",
+    "source_type": "filing",
+    "symbol": "TCS",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/TCS_CORPCS_09122026112958_PR_09Dec26_Signed.pdf",
+    "published_at": "2026-12-09T06:00:48+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 2,
+      "section": "Press Release (Ref TCS/PR/SE/40/2026-27)",
+      "table": null,
+      "row": "Lead paragraph",
+      "note": "SEBI Reg 30 Exchange Filing"
+    },
+    "title": "TCS to reimagine Bureau of Indian Standards Manakonline as an AI-powered digital platform",
+    "excerpt": "MUMBAI, December 09, 2026: Tata Consultancy Services (TCS) (BSE: 532540, NSE: TCS) has been selected by the Bureau of Indian Standards (BIS) to modernise Manakonline, its official centralised digital portal. Built on TCS DigiBOLT, the platform will help streamline regulatory operations and build an AI-powered, unified, secure and scalable digital service delivery platform.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "EXCHANGE_ANNOUNCEMENT"
+    ],
+    "dedup_group_id": "dedup-tcs-bis-manakonline-2026-12-09",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-tcs-nse-2026-12-08-mistral",
+    "publisher": "NSE India / Tata Consultancy Services Limited",
+    "source_type": "filing",
+    "symbol": "TCS",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/TCS_CORPCS_08122026112638_PR_08Dec26_Signed.pdf",
+    "published_at": "2026-12-08T05:59:28+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 2,
+      "section": "Press Release (Ref TCS/PR/SE/39/2026-27)",
+      "table": null,
+      "row": "Lead paragraph",
+      "note": "SEBI Reg 30 Exchange Filing"
+    },
+    "title": "TCS selected as the first systems integrator to bring Mistral's Crash Dynamics model to global auto-makers",
+    "excerpt": "London, December 08, 2026: Tata Consultancy Services (TCS) (BSE: 532540, NSE: TCS) has become the first systems integrator to build custom solutions with Mistral's Crash Dynamics model, combining Mistral's Crash Dynamics model with TCS' automotive engineering expertise to accelerate vehicle development and improve engineering efficiency.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "EXCHANGE_ANNOUNCEMENT"
+    ],
+    "dedup_group_id": "dedup-tcs-mistral-crash-2026-12-08",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-infy-q2fy27-results",
+    "publisher": "NSE India / Infosys Limited",
+    "source_type": "filing",
+    "symbol": "INFY",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/Infosys_23102026160704_BM_Outcome_Oct232026_1.pdf",
+    "published_at": "2026-10-23T10:38:26+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 6,
+      "section": "Fact Sheet & Consolidated Statement of Comprehensive Income (also SEC 6-K Ex-99.2/99.3)",
+      "table": "Three months ended September 30, 2026",
+      "row": "Revenues, Operating Profit, Operating Margin, Net Profit, EPS, Interim Dividend",
+      "note": "Consolidated Ind AS / IFRS audited results"
+    },
+    "title": "Infosys Q2 FY27 Consolidated Results & Interim Dividend (Quarter ended September 30, 2026)",
+    "excerpt": "Infosys Limited (NSE, BSE, NYSE: INFY) reported consolidated Revenue from operations of 49,244 INR crore ($5,145 million USD) for the quarter ended September 30, 2026, up 10.7% YoY in INR terms and 1.5% YoY / 1.2% QoQ in constant currency. Consolidated Operating profit stood at 10,330 INR crore with operating margin stable at 21.0%. Net profit attributable to owners of the company was 7,823 INR crore and Basic EPS was 19.32 INR per share. The Board of Directors declared an interim dividend of 26.00 INR per equity share.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "SEC_EDGAR_CORROBORATED",
+      "AUDITED_QUARTERLY_FILING"
+    ],
+    "dedup_group_id": "dedup-infy-q2fy27-results",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-infy-nse-2026-12-08-titan",
+    "publisher": "NSE India / Infosys Limited",
+    "source_type": "filing",
+    "symbol": "INFY",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/Infosys_08122026152740_PR_08122026.pdf",
+    "published_at": "2026-12-08T09:57:54+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 2,
+      "section": "Press Release",
+      "table": null,
+      "row": "Headline and subheadline",
+      "note": "SEBI Reg 30 Exchange Filing"
+    },
+    "title": "Infosys and TITAN Group Enter Strategic Collaboration to Drive AI-Led Digital Transformation",
+    "excerpt": "Bengaluru, India and Athens, Greece - December 08, 2026: Infosys (NSE, BSE, NYSE: INFY) and TITAN Group announced a strategic collaboration. The collaboration will help deliver cost efficiencies and AI-managed services, and a new digital operating model across TITAN's global operations.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "EXCHANGE_ANNOUNCEMENT"
+    ],
+    "dedup_group_id": "dedup-infy-titan-2026-12-08",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-hdfcbank-q2fy27-results",
+    "publisher": "SEC EDGAR / HDFC Bank Limited",
+    "source_type": "filing",
+    "symbol": "HDFCBANK",
+    "scope": "Financial Services",
+    "canonical_url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526424680/d166042dex99.htm",
+    "published_at": "2026-10-19T12:00:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Form 6-K Exhibit 99",
+      "table": "UNAUDITED CONSOLIDATED FINANCIAL RESULTS FOR THE QUARTER AND HALF YEAR ENDED SEPTEMBER 30, 2026",
+      "row": "Lines 1, 3, 7, 8, 16, 19",
+      "note": "CIK 0001144967 Accession 0001193125-26-424680"
+    },
+    "title": "HDFC Bank Q2 FY27 Unaudited Consolidated Financial Results (Quarter ended September 30, 2026)",
+    "excerpt": "HDFC BANK LIMITED UNAUDITED CONSOLIDATED FINANCIAL RESULTS FOR THE QUARTER AND HALF YEAR ENDED SEPTEMBER 30, 2026 (INR in crore): Interest earned 95131.63 (Q1 FY27: 90575.33; Q2 FY26: 86993.84); Total income 129358.69; Operating profit before provisions and contingencies 32871.54; Provisions (other than tax) and contingencies 4209.00; Net profit for the period (after minority interest) 20700.03 (Q1 FY27: 19244.71; Q2 FY26: 19610.67); Basic EPS before and after extraordinary items 13.43 INR (face value INR 1 per share).",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_SEC_EDGAR",
+      "CONSOLIDATED_QUARTERLY_FILING"
+    ],
+    "dedup_group_id": "dedup-hdfcbank-q2fy27-results",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-hdfcbank-nse-2026-12-09-pb",
+    "publisher": "NSE India / HDFC Bank Limited",
+    "source_type": "filing",
+    "symbol": "HDFCBANK",
+    "scope": "Financial Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/HDFCBANK3_09122026160728_SE_Intimation-_Postal_Ballot_Notice-_Dec_2026.pdf",
+    "published_at": "2026-12-09T10:38:37+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "SEBI LODR Regulation 30 Intimation (Ref. No. SE/2026-27/164)",
+      "table": null,
+      "row": "Notice of Postal Ballot",
+      "note": "16-page exchange filing"
+    },
+    "title": "HDFC Bank Notice of Postal Ballot (Ref. No. SE/2026-27/164)",
+    "excerpt": "Ref. No. SE/2026-27/164 December 9, 2026: Intimation under Regulation 30 of SEBI (Listing Obligations and Disclosure Requirements) Regulations, 2015 enclosing the Postal Ballot Notice pursuant to Sections 108 and 110 of the Companies Act, 2013 read with Rules 20 and 22 of the Companies (Management and Administration) Rules, 2014.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "EXCHANGE_ANNOUNCEMENT"
+    ],
+    "dedup_group_id": "dedup-hdfcbank-postal-ballot-2026-12-09",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-hdfcbank-nse-2026-12-07-mgmt",
+    "publisher": "NSE India / HDFC Bank Limited",
+    "source_type": "filing",
+    "symbol": "HDFCBANK",
+    "scope": "Financial Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/HDFCBANK3_07122026232143_SE_Intimation-_Rakesh_Singh.pdf",
+    "published_at": "2026-12-07T17:52:07+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "SEBI LODR Regulation 30 Intimation (Ref. No. SE/2026-27/163)",
+      "table": null,
+      "row": "Change in Senior Management",
+      "note": "1-page exchange filing (also SEC Form 6-K d678149d6k.htm)"
+    },
+    "title": "HDFC Bank Change in Senior Management — Resignation of Mr. Rakesh Singh (Ref. No. SE/2026-27/163)",
+    "excerpt": "Ref. No. SE/2026-27/163 December 7, 2026: Disclosure under Regulation 30 of SEBI (LODR) Regulations, 2015 — Change in Senior Management: Mr. Rakesh Singh, a member of Senior Management of the Bank, has tendered his resignation which would take effect from February 28, 2027.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "SEC_EDGAR_CORROBORATED",
+      "EXCHANGE_ANNOUNCEMENT"
+    ],
+    "dedup_group_id": "dedup-hdfcbank-mgmt-change-2026-12-07",
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-news-infy-titan-wire-1",
+    "publisher": "NSE Corporate Wire Digest",
+    "source_type": "news",
+    "symbol": "INFY",
+    "scope": "IT Services",
+    "canonical_url": "https://nsearchives.nseindia.in/corporate/Infosys_08122026152740_PR_08122026.pdf#digest-1",
+    "published_at": "2026-12-08T10:15:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Syndicated News Wire",
+      "note": "Primary-linked syndicated headline (1 of 2 near-duplicate pair)"
+    },
+    "title": "Infosys and TITAN Group partner on AI-led digital transformation across global operations",
+    "excerpt": "Infosys and TITAN Group enter strategic collaboration to deliver cost efficiencies and AI-managed services and a new digital operating model across TITAN global operations.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_NSE_ARCHIVES",
+      "SYNDICATED_HEADLINE"
+    ],
+    "dedup_group_id": null,
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-news-infy-titan-wire-2",
+    "publisher": "Infosys Investor Newsroom Reprint",
+    "source_type": "news",
+    "symbol": "INFY",
+    "scope": "IT Services",
+    "canonical_url": "https://www.infosys.com/newsroom/press-releases/2026/titan-ai-collaboration.html",
+    "published_at": "2026-12-08T10:30:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Syndicated News Wire",
+      "note": "Near-duplicate syndicated reprint (2 of 2 near-duplicate pair)"
+    },
+    "title": "UPDATE: Infosys and TITAN Group partner on AI-led digital transformation across global operations!",
+    "excerpt": "Infosys and TITAN Group enter strategic collaboration to deliver cost efficiencies, AI-managed services, and a new digital operating model across TITAN's global operations.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_COMPANY_IR",
+      "SYNDICATED_HEADLINE"
+    ],
+    "dedup_group_id": null,
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-news-tcs-bis-2026-12-09",
+    "publisher": "TCS Newsroom / Exchange Wire",
+    "source_type": "news",
+    "symbol": "TCS",
+    "scope": "IT Services",
+    "canonical_url": "https://www.tcs.com/what-we-do/industries/public-services/bis-manakonline-2026",
+    "published_at": "2026-12-09T06:30:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Corporate Press Summary",
+      "note": "Corresponds to NSE filing TCS/PR/SE/40/2026-27"
+    },
+    "title": "TCS selected by Bureau of Indian Standards to modernize Manakonline on DigiBOLT",
+    "excerpt": "Tata Consultancy Services will modernize Bureau of Indian Standards Manakonline as an AI-powered digital platform built on TCS DigiBOLT to streamline regulatory operations and digital service delivery.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_COMPANY_IR",
+      "PRIMARY_FILING_CORROBORATED"
+    ],
+    "dedup_group_id": null,
+    "is_synthetic": false
+  },
+  {
+    "evidence_id": "ev-news-hdfcbank-rbi-rate-2026-12-05",
+    "publisher": "HDFC Bank / Banking Macro Digest",
+    "source_type": "news",
+    "symbol": "HDFCBANK",
+    "scope": "Financial Services",
+    "canonical_url": "https://www.hdfcbank.com/personal/about-us/investor-relations",
+    "published_at": "2026-12-05T08:00:00+00:00",
+    "retrieved_at": "2026-12-10T05:45:00+00:00",
+    "locator": {
+      "page": 1,
+      "section": "Banking Sector Macro Note",
+      "note": "Links RBI Dec 4 repo hike (6.00%) with HDFC Bank Q2 FY27 baseline"
+    },
+    "title": "RBI 50 bps repo rate hike to 6.00% puts deposit funding costs in focus for HDFC Bank",
+    "excerpt": "After the RBI MPC increased the policy repo rate by 50 bps to 6.00 per cent on December 4, 2026 under calibrated tightening, private bank investors monitor deposit repricing alongside HDFC Bank Q2 FY27 net profit of 20700.03 INR crore and provisions of 4209.00 INR crore.",
+    "verification_status": "verified",
+    "freshness_status": "fresh",
+    "reason_codes": [
+      "OFFICIAL_DOMAIN_COMPANY_IR",
+      "PRIMARY_MACRO_CORROBORATED"
+    ],
+    "dedup_group_id": null,
+    "is_synthetic": false
+  }
+]

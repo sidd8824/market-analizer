@@ -1,0 +1,39 @@
+{
+  "mode": "replay",
+  "analysis_id": "replay-20261210-v1",
+  "snapshot_id": "snap-fixture-20261210-126d",
+  "method_version": "v1.0",
+  "provider": "local",
+  "model_name": "deterministic-fallback",
+  "as_of_date": "2026-12-10",
+  "horizon_sessions": 20,
+  "watchlist_symbols": [
+    "TCS",
+    "INFY",
+    "HDFCBANK"
+  ],
+  "benchmark": "^NSEI",
+  "accepted_evidence_ids": [
+    "ev-rbi-mpc-2026-12-04",
+    "ev-tcs-q2fy27-results",
+    "ev-tcs-nse-2026-12-09-bis",
+    "ev-tcs-nse-2026-12-08-mistral",
+    "ev-infy-q2fy27-results",
+    "ev-infy-nse-2026-12-08-titan",
+    "ev-hdfcbank-q2fy27-results",
+    "ev-hdfcbank-nse-2026-12-09-pb",
+    "ev-hdfcbank-nse-2026-12-07-mgmt",
+    "ev-news-infy-titan-wire-1",
+    "ev-news-infy-titan-wire-2",
+    "ev-news-tcs-bis-2026-12-09",
+    "ev-news-hdfcbank-rbi-rate-2026-12-05"
+  ],
+  "replay_args": {
+    "temperature": 0.0,
+    "seed": 42,
+    "use_llm": false,
+    "strict_replay": true
+  },
+  "is_synthetic": false,
+  "note": "Pre-recorded deterministic offline replay metadata referencing frozen 126-session snapshot snap-fixture-20261210-126d (2026-06-10 to 2026-12-10)."
+}
