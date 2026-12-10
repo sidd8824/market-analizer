@@ -28,15 +28,23 @@ pip install -r requirements.txt -e .
 
 *(If running without an editable install, prefix with `PYTHONPATH=src`.)*
 
+### Run headless (CLI, no frontend required)
+
+```bash
+.venv/bin/python -m signal_desk --mode fixture
+# or after editable install:
+.venv/bin/signal-desk --mode fixture --output-json out/bundle.json --output-csv out/summary.csv
+```
+
 ### Launch the Streamlit dashboard
 
 ```bash
 .venv/bin/streamlit run app.py
 ```
 
-### Configure environment variables (optional for Live / LLM modes)
+### Configure environment variables (optional overrides, Live / LLM modes)
 
-By default, the app starts in **offline `fixture` mode** (`SIGNAL_DESK_MODE=fixture`) and requires **no API keys**. To test live fetching or live LLM synthesis, copy `.env.example` to `.env`:
+By default, the app starts in **offline `fixture` mode** (`SIGNAL_DESK_MODE=fixture`) and requires **no API keys**. Watchlist (`SIGNAL_DESK_WATCHLIST_JSON`), portfolio caps (`SIGNAL_DESK_PORTFOLIO_JSON`), horizon (`SIGNAL_DESK_HORIZON_SESSIONS`), domain allowlists (`SIGNAL_DESK_TRUSTED_DOMAINS`, `SIGNAL_DESK_MACRO_DOMAINS`), live RBI URLs (`SIGNAL_DESK_LIVE_RBI_URLS`), sector macro tilts (`SIGNAL_DESK_SECTOR_MACRO_TILTS_JSON`), freshness cutoffs, and LLM/shock bounds are all configurable via `.env` (see `.env.example`):
 
 ```bash
 cp .env.example .env
@@ -199,4 +207,4 @@ This repository was engineered with the assistance of **Antigravity** (Google De
 | **Manipulation Resistance** *(Tiebreaker)* | **20%** | `src/signal_desk/ingestion/verifier.py`, `src/signal_desk/forecast/shock.py`, `src/signal_desk/adapters/filings.py`, `macro.py`, `news.py` | `tests/test_ingestion_and_citations.py` (5 trust-gate/sanitization tests), `tests/test_market_shock.py` (3 frozen-snapshot tests), `tests/test_adapters.py` (`test_redirect_allowlist_bypass_blocked`, `test_news_syndicated_deduplication_single_counting`) |
 | **Portfolio Risk** | **15%** | `src/signal_desk/portfolio/simulator.py`, `src/signal_desk/portfolio/stress.py`, `src/signal_desk/config.py` | `tests/test_portfolio_and_stress.py` (6 tests: weight conservation, whole-share rounding, 25% position cap, 40% IT sector cap, stale/missing quote blocking, 10% drawdown -> 50% cash floor, isolated stress tests) |
 | **Explainability & UX** | **15%** | `src/signal_desk/explain/explainer.py`, `src/signal_desk/ui/sections.py`, `src/signal_desk/ui/state.py`, `app.py` | `tests/test_explainer.py` (4 EN/HI tests preserving numbers & `evidence_id`s), `tests/test_pipeline_and_ui.py` (`test_streamlit_app_all_four_sections_and_interactions` via `AppTest`) |
-| **Engineering** | **10%** | `src/signal_desk/pipeline.py`, `adapters/base.py`, `adapters/cache.py`, `agents/llm_client.py`, `pyproject.toml` | `tests/test_adapters.py` (7 tests), `tests/test_pipeline_and_ui.py` (4 end-to-end, live-isolation, shock, and JSON/CSV export tests) — **46/46 passing** |
+| **Engineering** | **10%** | `src/signal_desk/pipeline.py`, `__main__.py`, `adapters/base.py`, `adapters/cache.py`, `agents/llm_client.py`, `pyproject.toml` | `tests/test_adapters.py` (7 tests), `tests/test_pipeline_and_ui.py` (4 end-to-end, live-isolation, shock, and JSON/CSV export tests), `tests/test_configurability_and_rigor.py` (4 custom-watchlist, dynamic stress, CLI, and shock-propagation tests) — **50/50 passing** |

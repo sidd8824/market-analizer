@@ -16,7 +16,7 @@
 - [x] **20-session forecast contract & purged walk-forward evaluation**: Zero-leakage trailing baseline (`baseline.py`) and non-overlapping walk-forward `brier_score_loss` vs `50%` and past-only base rate (`evaluator.py`).
 - [x] **Deterministic INR paper portfolio & isolated stress suite**: `1,000,000 INR` starting cash, `25%` position cap, `40%` sector cap, `10%` drawdown trigger enforcing `50%` cash floor, stale/missing quote guards, whole-share flooring, and non-mutating sector/symbol stress tests.
 - [x] **Bilingual EN/HI explainer & 4-tab Streamlit UI**: `src/signal_desk/explain/explainer.py`, `src/signal_desk/ui/`, `app.py`, `.streamlit/config.toml`, JSON/CSV exports (`export_bundle_json`, `export_summary_csv`).
-- [x] **Automated test suite passing**: `.venv/bin/pytest -v` -> **`46 passed in 2.23s`** across all 8 test modules (`tests/test_*.py`).
+- [x] **Headless CLI & Automated test suite passing**: `.venv/bin/python -m signal_desk --mode fixture` runs standalone without Streamlit; `.venv/bin/pytest -v` -> **`50 passed`** across all 9 test modules (`tests/test_*.py`), including custom non-default watchlist/benchmark/sector end-to-end coverage.
 - [x] **Documentation & demo artifacts**: `README.md`, `docs/demo_outline.md`, `docs/SUBMISSION_CHECKLIST.md`, `.env.example`, `requirements.txt`, `pyproject.toml`.
 
 ---
