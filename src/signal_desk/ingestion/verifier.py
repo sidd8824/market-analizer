@@ -161,14 +161,14 @@ def detect_prompt_injection(text: str) -> list[str]:
 
 
 def extract_domain(url: Optional[str]) -> Optional[str]:
-    """Return normalized lowercase hostname for safe HTTP(S) URLs, else None."""
+    """Return normalized lowercase hostname for safe HTTPS URLs, else None."""
     if not url:
         return None
     raw = url.strip()
     if not raw:
         return None
     parsed = urlparse(raw)
-    if parsed.scheme.lower() not in {"http", "https"}:
+    if parsed.scheme.lower() != "https":
         return None
     if not parsed.netloc or "@" in parsed.netloc:
         return None
@@ -591,13 +591,15 @@ def classify_shock_input(
         if "rbi.org.in" in domain
         else SourceType.FILING
     )
+    record_symbol = None if source_type == SourceType.MACRO_RELEASE else shock.symbol
+    record_scope = "MACRO_IN" if source_type == SourceType.MACRO_RELEASE else scope
     reasons = [f"TRUSTED_DOMAIN:{domain}", "VERIFIABLE_FACT_STRUCTURE", "NO_INJECTION_DETECTED"]
     record = EvidenceRecord(
         evidence_id=f"ev-shock-verified-{content_hash[:10]}",
         publisher=sanitize_external_text(raw_pub) or domain,
         source_type=source_type,
-        symbol=shock.symbol,
-        scope=scope,
+        symbol=record_symbol,
+        scope=record_scope,
         canonical_url=shock.source_url or safe_url,
         published_at=shock.published_at,
         locator=EvidenceLocator(section="Verified Market Shock Submission"),

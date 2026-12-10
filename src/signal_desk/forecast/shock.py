@@ -20,6 +20,7 @@ from signal_desk.models import (
     MarketShockInput,
     ShockClassification,
     ShockComparison,
+    SourceType,
     VerificationStatus,
 )
 
@@ -197,7 +198,7 @@ def apply_market_shock_with_artifacts(
     else:
         delta_pp = None
 
-    if candidate_record.symbol is None:
+    if candidate_record.source_type == SourceType.MACRO_RELEASE or candidate_record.symbol is None:
         scope_note = (
             f"Verified macro shock ({candidate_record.publisher}) evaluated on frozen snapshot {frozen_snapshot_id}; "
             + (

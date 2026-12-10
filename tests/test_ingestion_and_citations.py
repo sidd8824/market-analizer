@@ -210,6 +210,7 @@ def test_classify_shock_input_accepts_allowlisted_verifiable_shock() -> None:
         ),
         source_url="https://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116",
         publisher="Reserve Bank of India",
+        symbol="HDFCBANK",
         is_preset=True,
         preset_id="preset_rbi_mpc",
     )
@@ -217,7 +218,19 @@ def test_classify_shock_input_accepts_allowlisted_verifiable_shock() -> None:
     assert cls == ShockClassification.VERIFIED_ACCEPTED
     assert rec is not None
     assert rec.verification_status == VerificationStatus.VERIFIED
+    assert rec.source_type == SourceType.MACRO_RELEASE
+    assert rec.symbol is None
+    assert rec.scope == "MACRO_IN"
     assert "TRUSTED_DOMAIN:rbi.org.in" in reasons
+
+    # Non-HTTPS URLs must be rejected by extract_domain / trust gate
+    http_shock = MarketShockInput(
+        headline_or_text="RBI MPC voted to increase the policy repo rate by 50 bps to 6.00 per cent.",
+        source_url="http://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116",
+        symbol="HDFCBANK",
+    )
+    cls_http, _, _ = classify_shock_input(http_shock, [], TRUSTED_PRIMARY_DOMAINS)
+    assert cls_http == ShockClassification.PENDING_VERIFICATION
 
 
 def test_citation_validation_rejects_unknown_ids_unverified_and_numeric_mismatches() -> None:
@@ -296,11 +309,16 @@ def test_citation_validation_rejects_unknown_ids_unverified_and_numeric_mismatch
             claim_text="Repo rate range 5.0-6.0%.",
             numeric_values_cited=["5.0-6.0%"],
         ),
+        CitationRef(
+            evidence_id=tcs.evidence_id,
+            claim_text="TCS Q2 FY27 consolidated revenue reached 99,999 crore.",
+            numeric_values_cited=[],
+        ),
     ]
     res_bad = validate_citations(bad_cites, verified_map, facts)
     assert res_bad.is_valid is False
-    assert len(res_bad.rejected_citations) == 4
-    assert len(res_bad.errors) == 4
+    assert len(res_bad.rejected_citations) == 5
+    assert len(res_bad.errors) == 5
 
 
 def test_advisory_entailment_and_synthesis_validation_fail_closed() -> None:

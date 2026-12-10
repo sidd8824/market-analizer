@@ -32,6 +32,7 @@ from signal_desk.models import (
     FreshnessStatus,
     JudgeSynthesis,
     Rebuttal,
+    SourceType,
     VerificationStatus,
 )
 
@@ -179,15 +180,29 @@ def _filter_relevant_evidence(
     verified_only = [
         rec for rec in verified_evidence if rec.verification_status == VerificationStatus.VERIFIED
     ]
-    symbol_records = [
-        rec for rec in verified_only if rec.symbol and rec.symbol.upper() == sym_upper
-    ]
     macro_records = [
         rec
         for rec in verified_only
-        if rec.symbol is None and rec.scope and rec.scope.upper() in _MACRO_SCOPES
+        if rec.source_type == SourceType.MACRO_RELEASE
+        or (rec.symbol is None and rec.scope and rec.scope.upper() in _MACRO_SCOPES)
+    ]
+    macro_ids = {rec.evidence_id for rec in macro_records}
+    symbol_records = [
+        rec
+        for rec in verified_only
+        if rec.evidence_id not in macro_ids and rec.symbol and rec.symbol.upper() == sym_upper
     ]
     return symbol_records, macro_records, [*symbol_records, *macro_records]
+
+
+def _truncate_on_word_boundary(text: str, max_len: int = 160) -> str:
+    """Truncate text without splitting numbers or words mid-token."""
+    if len(text) <= max_len:
+        return text
+    cut = text[: max_len - 3]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:-") + "..."
 
 
 def _unique_source_count(records: list[EvidenceRecord]) -> int:
@@ -229,9 +244,7 @@ def _build_citation_from_record(
                 break
 
     if not fact_clause:
-        snippet = sanitize_external_text(rec.excerpt)
-        if len(snippet) > 150:
-            snippet = snippet[:147].rstrip() + "..."
+        snippet = _truncate_on_word_boundary(sanitize_external_text(rec.excerpt), max_len=150)
         fact_clause = snippet
         # Only attach numbers if they actually appear inside snippet
         snippet_nums = extract_numbers_from_text(snippet)
@@ -394,7 +407,7 @@ def _compute_evidence_tilt(
         pos_hits = sum(1 for kw in _POSITIVE_KEYWORDS if kw in text_lower)
         neg_hits = sum(1 for kw in _HEADWIND_KEYWORDS if kw in text_lower)
 
-        if rec.symbol is None:
+        if rec.source_type == SourceType.MACRO_RELEASE or rec.symbol is None:
             # Macro transmission depends on sector sensitivity
             if neg_hits > 0:
                 delta = -0.045 if asset.sector == "Financial Services" else -0.02
@@ -435,7 +448,8 @@ def _build_evidence_prompt(
     ]
     for rec in records[:6]:
         lines.append(
-            f"- [{rec.evidence_id}] ({rec.publisher}, {rec.source_type.value}): {sanitize_external_text(rec.excerpt)[:400]}"
+            f"- [{rec.evidence_id}] ({rec.publisher}, {rec.source_type.value}): "
+            f"{_truncate_on_word_boundary(sanitize_external_text(rec.excerpt), max_len=400)}"
         )
     if facts:
         lines.append("Structured Facts:")
@@ -597,9 +611,11 @@ def run_debate_for_symbol(
     # Step 2: One bounded rebuttal round
     rebuttals = _deterministic_rebuttals(symbol, bull_brief, bear_brief, skeptic_brief)
 
-    # Step 3: Validate all brief citations strictly against verified evidence
+    # Step 3: Validate all brief citations strictly against verified evidence (including entailment)
     all_claims = [claim for brief in briefs for claim in brief.claims]
-    citation_check = validate_citations(all_claims, relevant_map, relevant_facts)
+    citation_check = validate_citations(
+        all_claims, relevant_map, relevant_facts, strict_entailment=True
+    )
 
     if not citation_check.is_valid:
         valid_set = {(c.evidence_id, c.claim_text) for c in citation_check.valid_citations}
@@ -614,7 +630,9 @@ def run_debate_for_symbol(
             cleaned_briefs.append(brief.model_copy(update={"claims": kept}))
         briefs = cleaned_briefs
         all_claims = [claim for brief in briefs for claim in brief.claims]
-        citation_check = validate_citations(all_claims, relevant_map, relevant_facts)
+        citation_check = validate_citations(
+            all_claims, relevant_map, relevant_facts, strict_entailment=True
+        )
 
     # Deterministic Judge synthesis + bounded probability calibration
     tilt, tilt_notes = _compute_evidence_tilt(asset, relevant_records, relevant_facts)
@@ -664,12 +682,25 @@ def run_debate_for_symbol(
             ),
         )
 
+    brief_lines = ["Validated Desk Briefs:"]
+    for b in briefs:
+        claims_summary = "; ".join(f"[{c.evidence_id}] {c.claim_text}" for c in b.claims)
+        brief_lines.append(
+            f"- {b.agent_role.value.upper()}: {claims_summary} | Invalidation: {b.invalidation_condition}"
+        )
+    rebuttal_lines = ["Rebuttal Round:"]
+    for reb in rebuttals:
+        rebuttal_lines.append(
+            f"- {reb.agent_role.value.upper()} -> {reb.target_role.value.upper()}: {' '.join(reb.points)} (evidence: {reb.evidence_ids})"
+        )
+    judge_prompt = "\n".join([prompt_context, *brief_lines, *rebuttal_lines])
+
     judge_out, _ = client.generate_structured(
         system_prompt=(
             "You are the independent Judge synthesizing Bull, Bear, and Skeptic briefs. "
             "Cite ONLY verified evidence_ids and numbers actually present in those excerpts."
         ),
-        user_prompt=prompt_context,
+        user_prompt=judge_prompt,
         response_model=_JudgeDecisionOutput,
         fallback_fn=_fallback_judge,
     )

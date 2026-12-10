@@ -369,9 +369,10 @@ def validate_citations(
         entailed, ent_issues = check_claim_entailment(citation.claim_text, ev, linked_facts)
         if not entailed:
             prefixed = [f"Citation[{idx}] ({ev.evidence_id}): {issue}" for issue in ent_issues]
+            has_numeric_issue = any("CLAIM_NUMERIC_UNSUPPORTED" in issue for issue in ent_issues)
             entailment_warnings.extend(prefixed)
             warnings.extend(prefixed)
-            if strict_entailment:
+            if strict_entailment or has_numeric_issue:
                 errors.extend(prefixed)
                 rejected_citations.append(citation)
                 continue

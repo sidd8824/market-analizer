@@ -310,7 +310,9 @@ def test_forecast_contract_tie_rule_and_versioning() -> None:
 
 
 def test_debate_rejects_hallucinated_live_citations_and_falls_back() -> None:
-    from signal_desk.models import AgentBrief, AgentRole, CitationRef, JudgeSynthesis
+    from signal_desk.models import AgentBrief, AgentRole, CitationRef
+
+    seen_judge_prompts: list[str] = []
 
     class _HallucinatingLLMClient(DeskLLMClient):
         @property
@@ -335,6 +337,7 @@ def test_debate_rejects_hallucinated_live_citations_and_falls_back() -> None:
                     ),
                     True,
                 )
+            seen_judge_prompts.append(user_prompt)
             return fallback_fn(), False
 
     dates, stock, bench = _sample_price_series(80)
@@ -358,3 +361,43 @@ def test_debate_rejects_hallucinated_live_citations_and_falls_back() -> None:
     assert res.synthesis_valid is True
     for brief in res.briefs:
         assert all(c.evidence_id != "ev-hallucinated-999" for c in brief.claims)
+    assert len(seen_judge_prompts) == 1
+    assert "Validated Desk Briefs:" in seen_judge_prompts[0]
+    assert "Rebuttal Round:" in seen_judge_prompts[0]
+
+
+def test_debate_truncation_preserves_word_and_number_boundaries() -> None:
+    dates, stock, bench = _sample_price_series(80)
+    # Place "2015" right across index 146..150 to verify truncation never splits "2015" -> "201"
+    prefix = "HDFC Bank SEBI LODR Regulation 30 intimation regarding postal ballot notice under Companies Act disclosure rules and listing framework circular "
+    assert 130 < len(prefix) < 147
+    padding = "x" * (145 - len(prefix))
+    excerpt = f"{prefix}{padding} 2015 management rules and shareholder approval on Dec 09, 2026."
+    long_ev = EvidenceRecord(
+        evidence_id="ev-hdfcbank-nse-2026-12-09-pb",
+        publisher="NSE India",
+        source_type=SourceType.FILING,
+        symbol="HDFCBANK",
+        canonical_url="https://nsearchives.nseindia.in/corporate/HDFCBANK3_09122026160728.pdf",
+        excerpt=excerpt,
+        verification_status=VerificationStatus.VERIFIED,
+        freshness_status=FreshnessStatus.FRESH,
+    )
+    _, facts = _sample_evidence_and_facts()
+    macro_ev = _sample_evidence_and_facts()[0][1]
+    asset = DEFAULT_WATCHLIST.get_asset("HDFCBANK")
+    assert asset is not None
+
+    res = run_debate_for_symbol(
+        symbol="HDFCBANK",
+        asset=asset,
+        verified_evidence=[long_ev, macro_ev],
+        facts=facts,
+        price_context={"dates": dates, "stock_closes": stock, "bench_closes": bench},
+        settings=DeskSettings(mode=RunMode.FIXTURE),
+    )
+    assert res.citation_validation.is_valid is True
+    assert res.citation_validation.entailment_warnings == []
+    for brief in res.briefs:
+        for claim in brief.claims:
+            assert " 201..." not in claim.claim_text
