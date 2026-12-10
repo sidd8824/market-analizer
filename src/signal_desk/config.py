@@ -71,9 +71,12 @@ DEFAULT_PORTFOLIO_CONFIG = PortfolioConfig(
 TRUSTED_PRIMARY_DOMAINS: tuple[str, ...] = (
     "rbi.org.in",
     "nseindia.com",
+    "nseindia.in",
     "nsearchives.nseindia.com",
     "bseindia.com",
     "sebi.gov.in",
+    "data.sec.gov",
+    "sec.gov",
     "tcs.com",
     "infosys.com",
     "hdfcbank.com",
