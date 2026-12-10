@@ -222,6 +222,16 @@ def _render_evaluation_panel(
             f"Brier={overall_eval.brier_score:.4f} vs 50% ref={overall_eval.reference_50_brier:.4f} "
             f"vs past-only base rate={overall_eval.base_rate_brier:.4f}."
         )
+        if (
+            overall_eval.brier_score is not None
+            and overall_eval.reference_50_brier is not None
+            and overall_eval.brier_score > overall_eval.reference_50_brier
+        ):
+            st.warning(
+                f"Honest Calibration Note: Combined baseline Brier ({overall_eval.brier_score:.4f}) "
+                f"is worse than the constant 50% reference ({overall_eval.reference_50_brier:.4f}) "
+                f"across {overall_eval.sample_size} resolved windows—no statistical predictive edge is claimed."
+            )
 
     if resolved_rows:
         df_wf = pd.DataFrame(
