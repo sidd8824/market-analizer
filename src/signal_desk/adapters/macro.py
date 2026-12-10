@@ -12,7 +12,12 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from signal_desk.adapters.filings import UntrustedSourceError, is_allowlisted_url, sanitize_extracted_text
+from signal_desk.adapters.filings import (
+    UntrustedSourceError,
+    is_allowlisted_url,
+    safe_allowlisted_get,
+    sanitize_extracted_text,
+)
 from signal_desk.config import DeskSettings, get_settings
 from signal_desk.models import (
     EvidenceLocator,
@@ -83,10 +88,15 @@ def fetch_rbi_press_release(
     headers = {"User-Agent": f"Mozilla/5.0 ({cfg.user_agent})"}
 
     owns_client = client is None
-    http_client = client or httpx.Client(headers=headers, timeout=effective_timeout, follow_redirects=True)
+    http_client = client or httpx.Client(headers=headers, timeout=effective_timeout, follow_redirects=False)
     try:
-        resp = http_client.get(url, headers=headers, timeout=effective_timeout)
-        resp.raise_for_status()
+        resp = safe_allowlisted_get(
+            url,
+            allowlist=RBI_ALLOWLIST,
+            headers=headers,
+            timeout_s=effective_timeout,
+            client=http_client,
+        )
         soup = BeautifulSoup(resp.text, "html.parser")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
@@ -104,9 +114,10 @@ def fetch_rbi_press_release(
         pr_ref = pr_match.group(1) if pr_match else None
         published_at = _extract_rbi_date(raw_text)
 
-        parsed_qs = parse_qs(urlparse(url).query)
+        final_url = str(resp.url)
+        parsed_qs = parse_qs(urlparse(final_url).query)
         prid = (parsed_qs.get("prid") or [""])[0]
-        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(final_url.encode("utf-8")).hexdigest()[:8]
         ev_id = f"ev-live-rbi-{prid}" if prid else f"ev-live-rbi-{digest}"
 
         excerpt = raw_text[:1200]
@@ -116,7 +127,7 @@ def fetch_rbi_press_release(
             source_type=SourceType.MACRO_RELEASE,
             symbol=None,
             scope="MACRO_IN",
-            canonical_url=url,
+            canonical_url=final_url,
             published_at=published_at,
             retrieved_at=datetime.now(timezone.utc),
             locator=EvidenceLocator(

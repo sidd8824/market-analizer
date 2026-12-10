@@ -243,6 +243,83 @@ def test_allowlist_and_bounded_pdf_extraction() -> None:
         extract_pdf_text_safe("https://untrusted.example.com/filing.pdf")
 
 
+def test_redirect_allowlist_bypass_blocked() -> None:
+    pdf_bytes = _build_minimal_pdf(["Redirected allowlisted PDF page"])
+
+    def pdf_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/redirect-evil.pdf":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://evil.example.com/payload.pdf"},
+                request=request,
+            )
+        if request.url.path == "/redirect-http.pdf":
+            return httpx.Response(
+                302,
+                headers={"Location": "http://nsearchives.nseindia.in/corporate/downgrade.pdf"},
+                request=request,
+            )
+        if request.url.path == "/redirect-ok.pdf":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://nsearchives.nseindia.in/corporate/final.pdf"},
+                request=request,
+            )
+        if request.url.path == "/corporate/final.pdf":
+            return httpx.Response(200, content=pdf_bytes, request=request)
+        pytest.fail(f"Unexpected request to untrusted redirect target: {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(pdf_redirect_handler), follow_redirects=True) as client:
+        with pytest.raises(UntrustedSourceError, match="Redirect target"):
+            extract_pdf_text_safe(
+                "https://nsearchives.nseindia.in/redirect-evil.pdf",
+                client=client,
+            )
+        with pytest.raises(UntrustedSourceError, match="Redirect target"):
+            extract_pdf_text_safe(
+                "https://nsearchives.nseindia.in/redirect-http.pdf",
+                client=client,
+            )
+        ok_text = extract_pdf_text_safe(
+            "https://nsearchives.nseindia.in/redirect-ok.pdf",
+            client=client,
+        )
+        assert "Redirected allowlisted PDF page" in ok_text
+
+    def rbi_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if "evil" in str(request.url):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://attacker.example.com/fake-rbi"},
+                request=request,
+            )
+        if "hop1" in str(request.url):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.rbi.org.in/scripts/bs_pressreleasedisplay.aspx?prid=64116"},
+                request=request,
+            )
+        if "prid=64116" in str(request.url):
+            return httpx.Response(
+                200,
+                text="<html><body><h1>MPC Release</h1><p>Date : Dec 04, 2026</p><p>Press Release: 2026-2027/1638</p></body></html>",
+                request=request,
+            )
+        pytest.fail(f"Unexpected request to untrusted RBI redirect target: {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(rbi_redirect_handler), follow_redirects=True) as client:
+        with pytest.raises(UntrustedSourceError, match="Redirect target"):
+            fetch_rbi_press_release(
+                "https://www.rbi.org.in/scripts/evil",
+                client=client,
+            )
+        rec = fetch_rbi_press_release(
+            "https://www.rbi.org.in/scripts/hop1",
+            client=client,
+        )
+        assert rec.evidence_id == "ev-live-rbi-64116"
+
+
 def test_stale_snapshot_flagging_and_cache_isolation(tmp_path: Path) -> None:
     settings = DeskSettings(cache_dir=tmp_path / "cache")
     fresh_time = datetime(2026, 12, 10, 5, 50, tzinfo=timezone.utc)
